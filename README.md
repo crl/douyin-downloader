@@ -2,7 +2,7 @@
 
 Windows 桌面工具：把抖音 App 里的分享文案贴进去，解析后即可保存视频或图集。视频走公开分享页的播放地址，图集保存原图。
 
-当前版本：**v1.0.1**  
+当前版本：**v1.0.2**  
 系统要求：Windows 10/11 x64。Release 包已自带运行时，不必单独安装 .NET。
 
 ## 功能
@@ -16,6 +16,7 @@ Windows 桌面工具：把抖音 App 里的分享文案贴进去，解析后即�
 - 记住上次保存目录（默认 `Downloads\抖音下载`）
 - 同清晰度文件已存在时跳过下载
 - 显示下载进度；下载完成后可在资源管理器中定位文件
+- 启动后检查 GitHub Releases，有新版本时标题右侧出现红点，点击后可以更新
 
 ## 使用方法
 
@@ -62,6 +63,7 @@ douyin/
 └── src/DouyinDownloader/          # WPF 主项目（.NET 8）
     ├── App.xaml                   # 应用入口与全局样式
     ├── MainWindow.xaml            # 主界面
+    ├── UpdateWindow.xaml          # 版本更新提示
     ├── Assets/                    # 应用图标
     ├── Models/
     │   └── WorkInfo.cs            # 视频 / 图集数据
@@ -71,6 +73,7 @@ douyin/
     │   ├── DouyinClient.cs        # 提取链接、解析分享页
     │   ├── DownloadService.cs     # 保存视频与图集
     │   ├── MediaClient.cs         # 按站点 Referer 下载媒体
+    │   ├── UpdateService.cs       # 检查并安装新版本
     │   ├── MediaException.cs
     │   ├── DouyinException.cs
     │   └── Parsing/               # 按链接路由到独立解析器
@@ -106,8 +109,8 @@ dotnet publish src/DouyinDownloader/DouyinDownloader.csproj `
 推送符合 `v*.*.*` 的标签后，GitHub Actions 会编译、打包 zip，并创建 Release：
 
 ```powershell
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.0.2
+git push origin v1.0.2
 ```
 
 也可在仓库的 Actions 里手动运行 **Release** 工作流。

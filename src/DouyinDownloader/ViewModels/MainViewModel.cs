@@ -21,8 +21,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly ShareParserRouter _router;
     private readonly MediaClient _media;
     private readonly DownloadService _downloader;
+    private readonly UpdateService _updates = new();
     private readonly AppSettings _settings;
+    private readonly CancellationTokenSource _updateCts = new();
     private CancellationTokenSource? _cts;
+    private UpdateInfo? _availableUpdate;
 
     public MainViewModel()
     {
@@ -39,6 +42,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             ? AppSettings.DefaultSaveDirectory
             : _settings.SaveDirectory!;
         _statusText = "粘贴抖音分享文案或 X 视频链接后点击解析。";
+        _ = CheckForUpdateAsync();
     }
 
     [ObservableProperty]
@@ -65,6 +69,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     private string _saveDirectory;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ShowUpdateCommand))]
+    private bool _hasUpdate;
 
     [ObservableProperty]
     private string _statusText;
@@ -113,6 +121,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private bool CanDownload() => !IsBusy && Work is not null;
 
     private bool CanOpenFolder() => !string.IsNullOrWhiteSpace(LastSavedPath) && File.Exists(LastSavedPath);
+
+    private bool CanShowUpdate() => HasUpdate && _availableUpdate is not null;
+
+    [RelayCommand(CanExecute = nameof(CanShowUpdate))]
+    private void ShowUpdate()
+    {
+        if (_availableUpdate is null)
+        {
+            return;
+        }
+
+        var dialog = new global::DouyinDownloader.UpdateWindow(_availableUpdate, _updates)
+        {
+            Owner = Application.Current?.MainWindow
+        };
+        dialog.ShowDialog();
+    }
 
     [RelayCommand]
     private void PasteFromClipboard()
@@ -291,8 +316,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        _updateCts.Cancel();
+        _updateCts.Dispose();
         _cts?.Cancel();
         _cts?.Dispose();
+        _updates.Dispose();
         _xParser.Dispose();
         _media.Dispose();
         _client.Dispose();
@@ -300,6 +328,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     partial void OnSaveDirectoryChanged(string value) => PersistSaveDirectory();
+
+    private async Task CheckForUpdateAsync()
+    {
+        try
+        {
+            var info = await _updates.CheckAsync(_updateCts.Token).ConfigureAwait(true);
+            if (info is null || _updateCts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            _availableUpdate = info;
+            HasUpdate = true;
+        }
+        catch (Exception) when (_updateCts.IsCancellationRequested)
+        {
+        }
+    }
 
     private async Task RunBusyAsync(string busyMessage, Func<CancellationToken, Task> action)
     {
