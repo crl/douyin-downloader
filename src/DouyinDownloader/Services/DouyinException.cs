@@ -1,6 +1,6 @@
 namespace DouyinDownloader.Services;
 
-public class DouyinException : Exception
+public class DouyinException : MediaException
 {
     public DouyinException(string message) : base(message)
     {

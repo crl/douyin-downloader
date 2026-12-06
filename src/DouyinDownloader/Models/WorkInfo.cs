@@ -26,6 +26,8 @@ public sealed class WorkInfo
 
     public IReadOnlyList<VideoQuality> Qualities { get; init; } = [];
 
+    public string? MediaReferer { get; init; }
+
     public string TypeLabel => Type == WorkType.Gallery ? "图集" : "视频";
 
     public string DisplayTitle => string.IsNullOrWhiteSpace(Title) ? "(无标题)" : Title;
@@ -45,7 +47,8 @@ public sealed class WorkInfo
             VideoId = VideoId,
             FallbackPlayUrl = FallbackPlayUrl,
             ImageUrls = ImageUrls,
-            Qualities = qualities
+            Qualities = qualities,
+            MediaReferer = MediaReferer
         };
 
     public IReadOnlyList<string> GetVideoUrls(string ratio)

@@ -30,6 +30,8 @@ public sealed class DouyinClient : IDisposable
         "byted_acrawler"
     ];
 
+    private const string MediaRefererUrl = "https://www.douyin.com/";
+
     private static readonly HashSet<int> PhotoAwemeTypes = [2, 68];
 
     private readonly HttpClient _http;
@@ -37,10 +39,8 @@ public sealed class DouyinClient : IDisposable
     private readonly HttpClientHandler _httpHandler;
     private readonly HttpClientHandler _probeHandler;
 
-    public DouyinClient()
+    public DouyinClient(CookieContainer cookies)
     {
-        var cookies = new CookieContainer();
-
         _probeHandler = CreateHandler(cookies, allowRedirect: false);
         _probe = new HttpClient(_probeHandler, disposeHandler: true)
         {
@@ -55,8 +55,6 @@ public sealed class DouyinClient : IDisposable
         };
         ApplyDefaultHeaders(_http);
     }
-
-    public HttpClient DownloadHttp => _http;
 
     public static string? ExtractShareUrl(string text)
     {
@@ -92,19 +90,6 @@ public sealed class DouyinClient : IDisposable
         {
             throw new DouyinException("网络请求失败，请检查网络后重试。", ex);
         }
-    }
-
-    public async Task<byte[]?> DownloadBytesAsync(string url, CancellationToken cancellationToken = default)
-    {
-        using var request = CreateMediaRequest(url);
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-        {
-            return null;
-        }
-
-        return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public void Dispose()
@@ -332,7 +317,8 @@ public sealed class DouyinClient : IDisposable
             VideoId = videoId,
             FallbackPlayUrl = fallbackPlayUrl,
             ImageUrls = images,
-            Qualities = qualities
+            Qualities = qualities,
+            MediaReferer = MediaRefererUrl
         };
     }
 
@@ -873,7 +859,7 @@ public sealed class DouyinClient : IDisposable
         var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.UserAgent.Clear();
         request.Headers.TryAddWithoutValidation("User-Agent", MobileUserAgent);
-        request.Headers.Referrer = new Uri("https://www.douyin.com/");
+        request.Headers.Referrer = new Uri(MediaRefererUrl);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("*/*"));
         return request;
     }

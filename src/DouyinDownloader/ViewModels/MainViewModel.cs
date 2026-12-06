@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Media.Imaging;
@@ -8,25 +9,36 @@ using CommunityToolkit.Mvvm.Input;
 using DouyinDownloader.Helpers;
 using DouyinDownloader.Models;
 using DouyinDownloader.Services;
+using DouyinDownloader.Services.Parsing;
 using Microsoft.Win32;
 
 namespace DouyinDownloader.ViewModels;
 
 public partial class MainViewModel : ObservableObject, IDisposable
 {
-    private readonly DouyinClient _client = new();
+    private readonly DouyinClient _client;
+    private readonly XShareParser _xParser;
+    private readonly ShareParserRouter _router;
+    private readonly MediaClient _media;
     private readonly DownloadService _downloader;
     private readonly AppSettings _settings;
     private CancellationTokenSource? _cts;
 
     public MainViewModel()
     {
-        _downloader = new DownloadService(_client);
+        var cookies = new CookieContainer();
+        _client = new DouyinClient(cookies);
+        _media = new MediaClient(cookies);
+        _xParser = new XShareParser();
+        _router = new ShareParserRouter()
+            .Register(new DouyinShareParser(_client))
+            .Register(_xParser);
+        _downloader = new DownloadService(_media);
         _settings = AppSettings.Load();
         _saveDirectory = string.IsNullOrWhiteSpace(_settings.SaveDirectory)
             ? AppSettings.DefaultSaveDirectory
             : _settings.SaveDirectory!;
-        _statusText = "粘贴抖音分享文案后点击解析。";
+        _statusText = "粘贴抖音分享文案或 X 视频链接后点击解析。";
     }
 
     [ObservableProperty]
@@ -129,7 +141,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ResetWork();
         await RunBusyAsync("正在解析分享链接…", async ct =>
         {
-            var work = await _client.ParseAsync(ShareText, ct).ConfigureAwait(true);
+            var work = await _router.ParseAsync(ShareText, ct).ConfigureAwait(true);
             Work = work;
             if (work.Qualities.Count > 0)
             {
@@ -141,7 +153,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 : work.Qualities.Count > 0
                     ? $"解析成功，可选 {string.Join(" / ", work.Qualities.Select(item => item.Label))}。"
                     : "解析成功，选择清晰度后可下载，或把鼠标移到封面上点击播放。");
-            await LoadCoverAsync(work.CoverUrl, ct).ConfigureAwait(true);
+            await LoadCoverAsync(work.CoverUrl, work.MediaReferer, ct).ConfigureAwait(true);
         }).ConfigureAwait(true);
     }
 
@@ -281,6 +293,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         _cts?.Cancel();
         _cts?.Dispose();
+        _xParser.Dispose();
+        _media.Dispose();
         _client.Dispose();
         GC.SuppressFinalize(this);
     }
@@ -307,7 +321,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             SetStatus("已取消。");
         }
-        catch (DouyinException ex)
+        catch (MediaException ex)
         {
             SetStatus(ex.Message, isError: true);
         }
@@ -346,7 +360,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task LoadCoverAsync(string? url, CancellationToken cancellationToken)
+    private async Task LoadCoverAsync(string? url, string? referer, CancellationToken cancellationToken)
     {
         CoverImage = null;
         if (string.IsNullOrWhiteSpace(url))
@@ -356,7 +370,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            var bytes = await _client.DownloadBytesAsync(url, cancellationToken).ConfigureAwait(true);
+            var bytes = await _media.DownloadBytesAsync(url, referer, cancellationToken).ConfigureAwait(true);
             if (bytes is null or { Length: 0 })
             {
                 return;

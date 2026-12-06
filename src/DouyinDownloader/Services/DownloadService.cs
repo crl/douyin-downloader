@@ -33,11 +33,11 @@ public sealed class DownloadResult
 
 public sealed class DownloadService
 {
-    private readonly DouyinClient _client;
+    private readonly MediaClient _media;
 
-    public DownloadService(DouyinClient client)
+    public DownloadService(MediaClient media)
     {
-        _client = client;
+        _media = media;
     }
 
     public async Task<DownloadResult> DownloadAsync(
@@ -73,7 +73,7 @@ public sealed class DownloadService
             progress?.Report(new DownloadProgress(0, null, $"正在下载 {quality}（线路 {i + 1}/{urls.Count}）…"));
             try
             {
-                await DownloadFileAsync(urls[i], filePath, progress, cancellationToken, requireVideo: true)
+                await DownloadFileAsync(urls[i], filePath, work.MediaReferer, progress, cancellationToken, requireVideo: true)
                     .ConfigureAwait(false);
                 return new DownloadResult { Files = [filePath] };
             }
@@ -88,7 +88,7 @@ public sealed class DownloadService
             }
         }
 
-        throw lastError ?? new DouyinException("下载失败：没有可用的视频地址。");
+        throw lastError ?? new MediaException("下载失败：没有可用的视频地址。");
     }
 
     private async Task<DownloadResult> DownloadImagesAsync(
@@ -114,7 +114,8 @@ public sealed class DownloadService
             }
 
             progress?.Report(new DownloadProgress(0, null, $"正在下载图集 {i + 1}/{total}…"));
-            await DownloadFileAsync(url, filePath, progress, cancellationToken, requireVideo: false).ConfigureAwait(false);
+            await DownloadFileAsync(url, filePath, work.MediaReferer, progress, cancellationToken, requireVideo: false)
+                .ConfigureAwait(false);
             files.Add(filePath);
         }
 
@@ -124,18 +125,19 @@ public sealed class DownloadService
     private async Task DownloadFileAsync(
         string url,
         string filePath,
+        string? referer,
         IProgress<DownloadProgress>? progress,
         CancellationToken cancellationToken,
         bool requireVideo)
     {
-        using var request = DouyinClient.CreateMediaRequest(url);
-        using var response = await _client.DownloadHttp
+        using var request = _media.CreateRequest(url, referer);
+        using var response = await _media
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
-            throw new DouyinException($"下载失败（HTTP {(int)response.StatusCode}）。");
+            throw new MediaException($"下载失败（HTTP {(int)response.StatusCode}）。");
         }
 
         var mediaType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
@@ -143,7 +145,7 @@ public sealed class DownloadService
             mediaType.Contains("html", StringComparison.OrdinalIgnoreCase) ||
             mediaType.Contains("text", StringComparison.OrdinalIgnoreCase))
         {
-            throw new DouyinException("下载地址返回了网页而不是媒体文件，可能已失效。");
+            throw new MediaException("下载地址返回了网页而不是媒体文件，可能已失效。");
         }
 
         var total = response.Content.Headers.ContentLength;
@@ -161,7 +163,7 @@ public sealed class DownloadService
             {
                 if (!LooksLikeMp4(buffer.AsSpan(0, read)))
                 {
-                    throw new DouyinException("下载内容不是有效的 MP4 视频。");
+                    throw new MediaException("下载内容不是有效的 MP4 视频。");
                 }
 
                 headerChecked = true;
@@ -174,7 +176,7 @@ public sealed class DownloadService
 
         if (received < 1024)
         {
-            throw new DouyinException("下载文件过小，可能不是有效媒体。");
+            throw new MediaException("下载文件过小，可能不是有效媒体。");
         }
     }
 

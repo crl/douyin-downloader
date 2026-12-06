@@ -8,6 +8,7 @@ Windows 桌面工具：把抖音 App 里的分享文案贴进去，解析后即�
 ## 功能
 
 - 从完整分享文案中自动提取 `v.douyin.com` 短链或 `iesdouyin.com` 链接
+- 支持 `x.com` / `twitter.com` 的 status 视频链接，例如 `https://x.com/用户/status/数字/video/1`
 - 支持视频和图集两种作品
 - 视频可选 **1080p / 720p / 540p**
 - 解析后显示封面、标题、作者、作品 ID
@@ -31,6 +32,8 @@ Windows 桌面工具：把抖音 App 里的分享文案贴进去，解析后即�
 ```
 
 整段贴进输入框即可，不必自己抠出 URL。也支持只粘贴纯链接。
+
+X 上复制的视频链接同样整段贴入，例如 `https://x.com/用户/status/数字/video/1`。`/video/1` 表示这条帖子里的第 1 个视频；没有这段后缀时，取第一个视频。
 
 ### 3. 解析并下载
 
@@ -67,13 +70,19 @@ douyin/
     ├── Services/
     │   ├── DouyinClient.cs        # 提取链接、解析分享页
     │   ├── DownloadService.cs     # 保存视频与图集
-    │   └── DouyinException.cs
+    │   ├── MediaClient.cs         # 按站点 Referer 下载媒体
+    │   ├── MediaException.cs
+    │   ├── DouyinException.cs
+    │   └── Parsing/               # 按链接路由到独立解析器
+    │       ├── ShareParserRouter.cs
+    │       ├── DouyinShareParser.cs
+    │       └── XShareParser.cs
     └── Helpers/
         ├── AppSettings.cs         # 保存目录
         └── FileNameHelper.cs      # 文件名清理
 ```
 
-解析流程：从文案取出链接 → 跟随短链到公开分享页 → 读取页面中的作品信息 → 再下载视频或图片。
+解析流程：从文案取出链接 → 交给第一个认领该链接的解析器 → 读取作品信息 → 再下载视频或图片。抖音走公开分享页，X 走公开 embed 接口。
 
 ## 本地构建
 
