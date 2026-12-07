@@ -18,6 +18,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 {
     private readonly DouyinClient _client;
     private readonly XShareParser _xParser;
+    private readonly XiaohongshuShareParser _xiaohongshuParser;
     private readonly ShareParserRouter _router;
     private readonly MediaClient _media;
     private readonly DownloadService _downloader;
@@ -33,15 +34,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _client = new DouyinClient(cookies);
         _media = new MediaClient(cookies);
         _xParser = new XShareParser();
+        _xiaohongshuParser = new XiaohongshuShareParser();
         _router = new ShareParserRouter()
             .Register(new DouyinShareParser(_client))
+            .Register(_xiaohongshuParser)
             .Register(_xParser);
         _downloader = new DownloadService(_media);
         _settings = AppSettings.Load();
         _saveDirectory = string.IsNullOrWhiteSpace(_settings.SaveDirectory)
             ? AppSettings.DefaultSaveDirectory
             : _settings.SaveDirectory!;
-        _statusText = "粘贴抖音分享文案或 X 视频链接后点击解析。";
+        _statusText = "粘贴抖音、小红书或 X 的链接或分享文案后点击解析。";
         _ = CheckForUpdateAsync();
     }
 
@@ -322,6 +325,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _cts?.Dispose();
         _updates.Dispose();
         _xParser.Dispose();
+        _xiaohongshuParser.Dispose();
         _media.Dispose();
         _client.Dispose();
         GC.SuppressFinalize(this);

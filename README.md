@@ -1,6 +1,6 @@
 # 抖音无水印下载
 
-Windows 桌面工具：把抖音 App 里的分享文案贴进去，解析后即可保存视频或图集。视频走公开分享页的播放地址，图集保存原图。
+Windows 桌面工具，可从抖音、小红书和 X 的公开分享链接保存视频。支持保存抖音图集原图和小红书图文笔记中的图片。
 
 当前版本：**v1.0.2**  
 系统要求：Windows 10/11 x64。Release 包已自带运行时，不必单独安装 .NET。
@@ -8,6 +8,7 @@ Windows 桌面工具：把抖音 App 里的分享文案贴进去，解析后即�
 ## 功能
 
 - 从完整分享文案中自动提取 `v.douyin.com` 短链或 `iesdouyin.com` 链接
+- 支持小红书公开笔记的网页直链和分享文案，可下载视频或按笔记顺序保存图片
 - 支持 `x.com` / `twitter.com` 的 status 视频链接，例如 `https://x.com/用户/status/数字/video/1`
 - 支持视频和图集两种作品
 - 视频可选 **1080p / 720p / 540p**
@@ -33,6 +34,11 @@ Windows 桌面工具：把抖音 App 里的分享文案贴进去，解析后即�
 ```
 
 整段贴进输入框即可，不必自己抠出 URL。也支持只粘贴纯链接。
+
+小红书支持两种粘贴方式，链接中已有的 `xsec_token` 等参数请一并保留。
+
+- **网页直链**　打开笔记，复制浏览器地址栏里的 `https://www.xiaohongshu.com/explore/笔记ID?…`。
+- **分享文案**　在笔记的分享菜单中复制链接，把包含 `https://www.xiaohongshu.com/discovery/item/笔记ID?…` 的整段文字贴入，标题、数字和表情都可保留。
 
 X 上复制的视频链接同样整段贴入，例如 `https://x.com/用户/status/数字/video/1`。`/video/1` 表示这条帖子里的第 1 个视频；没有这段后缀时，取第一个视频。
 
@@ -79,13 +85,14 @@ douyin/
     │   └── Parsing/               # 按链接路由到独立解析器
     │       ├── ShareParserRouter.cs
     │       ├── DouyinShareParser.cs
+    │       ├── XiaohongshuShareParser.cs
     │       └── XShareParser.cs
     └── Helpers/
         ├── AppSettings.cs         # 保存目录
         └── FileNameHelper.cs      # 文件名清理
 ```
 
-解析流程：从文案取出链接 → 交给第一个认领该链接的解析器 → 读取作品信息 → 再下载视频或图片。抖音走公开分享页，X 走公开 embed 接口。
+解析流程：从文案取出链接 → 交给第一个认领该链接的解析器 → 读取作品信息 → 再下载视频或图片。抖音走公开分享页，小红书读取公开笔记页的媒体信息，X 走公开 embed 接口。
 
 ## 本地构建
 

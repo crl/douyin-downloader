@@ -84,7 +84,6 @@ public sealed class DownloadService
             catch (Exception ex)
             {
                 lastError = ex;
-                TryDelete(filePath);
             }
         }
 
@@ -107,22 +106,44 @@ public sealed class DownloadService
             var ext = Helpers.FileNameHelper.GuessImageExtension(url);
             var fileName = Helpers.FileNameHelper.BuildImageFileName(work.Author, work.Title, work.AwemeId, i + 1, total, ext);
             var filePath = Path.Combine(directory, fileName);
-            if (File.Exists(filePath) && new FileInfo(filePath).Length > 1024)
+            var cached = ExistingImagePath(filePath);
+            if (cached is not null)
             {
-                files.Add(filePath);
+                files.Add(cached);
                 continue;
             }
 
             progress?.Report(new DownloadProgress(0, null, $"正在下载图集 {i + 1}/{total}…"));
-            await DownloadFileAsync(url, filePath, work.MediaReferer, progress, cancellationToken, requireVideo: false)
+            var saved = await DownloadFileAsync(url, filePath, work.MediaReferer, progress, cancellationToken, requireVideo: false)
                 .ConfigureAwait(false);
-            files.Add(filePath);
+            files.Add(saved);
         }
 
         return new DownloadResult { Files = files };
     }
 
-    private async Task DownloadFileAsync(
+    // Image CDNs can serve the same format from both extensionless URLs and image templates.
+    private static readonly Dictionary<string, string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["image/jpeg"] = ".jpg",
+        ["image/png"] = ".png",
+        ["image/webp"] = ".webp",
+        ["image/gif"] = ".gif",
+        ["image/avif"] = ".avif"
+    };
+
+    private static string? ExistingImagePath(string path)
+    {
+        if (File.Exists(path) && new FileInfo(path).Length > 1024) return path;
+        foreach (var ext in ImageExtensions.Values)
+        {
+            var candidate = Path.ChangeExtension(path, ext);
+            if (File.Exists(candidate) && new FileInfo(candidate).Length > 1024) return candidate;
+        }
+        return null;
+    }
+
+    private async Task<string> DownloadFileAsync(
         string url,
         string filePath,
         string? referer,
@@ -149,8 +170,32 @@ public sealed class DownloadService
         }
 
         var total = response.Content.Headers.ContentLength;
+        if (!requireVideo && ImageExtensions.TryGetValue(mediaType, out var extension) &&
+            !(extension == ".jpg" && Path.GetExtension(filePath).Equals(".jpeg", StringComparison.OrdinalIgnoreCase)))
+        {
+            filePath = Path.ChangeExtension(filePath, extension);
+        }
+
+        // Publish the final name only after a complete transfer. A cancelled download can be retried.
+        var tempPath = filePath + "." + Guid.NewGuid().ToString("N") + ".part";
+        try
+        {
+            await SaveResponseAsync(response, tempPath, total, requireVideo, progress, cancellationToken)
+                .ConfigureAwait(false);
+            File.Move(tempPath, filePath, overwrite: true);
+            return filePath;
+        }
+        finally
+        {
+            TryDelete(tempPath);
+        }
+    }
+
+    private static async Task SaveResponseAsync(HttpResponseMessage response, string tempPath, long? total,
+        bool requireVideo, IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
+    {
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        await using var destination = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+        await using var destination = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
 
         var buffer = new byte[81920];
         long received = 0;
