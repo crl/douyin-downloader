@@ -40,6 +40,9 @@ public static class FileNameHelper
     public static string BuildVideoFileName(string author, string title, string awemeId, string quality = "1080p")
         => $"{BuildMediaStem(author, title, $"{awemeId}_{quality}")}.mp4";
 
+    public static string BuildAudioFileName(string author, string title, string trackId, string extension)
+        => $"{BuildMediaStem(author, title, trackId)}.{extension.TrimStart('.')}";
+
     public static string BuildImageFileName(string author, string title, string awemeId, int index, int total, string extension)
     {
         var ext = string.IsNullOrWhiteSpace(extension) ? ".jpg" : extension;

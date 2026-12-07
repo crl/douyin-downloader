@@ -26,6 +26,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly AppSettings _settings;
     private readonly CancellationTokenSource _updateCts = new();
     private CancellationTokenSource? _cts;
+    private TaskCompletionSource? _busyCompletion;
     private UpdateInfo? _availableUpdate;
 
     public MainViewModel()
@@ -36,6 +37,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _xParser = new XShareParser();
         _xiaohongshuParser = new XiaohongshuShareParser();
         _router = new ShareParserRouter()
+            .Register(new QishuiShareParser(_media))
             .Register(new DouyinShareParser(_client))
             .Register(_xiaohongshuParser)
             .Register(_xParser);
@@ -44,7 +46,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _saveDirectory = string.IsNullOrWhiteSpace(_settings.SaveDirectory)
             ? AppSettings.DefaultSaveDirectory
             : _settings.SaveDirectory!;
-        _statusText = "粘贴抖音、小红书或 X 的链接或分享文案后点击解析。";
+        _statusText = "粘贴抖音、汽水音乐、小红书或 X 的链接或分享文案后点击解析。";
         _ = CheckForUpdateAsync();
     }
 
@@ -56,12 +58,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [NotifyCanExecuteChangedFor(nameof(ParseCommand))]
     [NotifyCanExecuteChangedFor(nameof(DownloadCommand))]
     [NotifyCanExecuteChangedFor(nameof(PlayPauseCommand))]
+    [NotifyCanExecuteChangedFor(nameof(CancelCommand))]
+    [NotifyPropertyChangedFor(nameof(CanEdit))]
     private bool _isBusy;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(DownloadCommand))]
     [NotifyCanExecuteChangedFor(nameof(PlayPauseCommand))]
     [NotifyPropertyChangedFor(nameof(HasWork))]
+    [NotifyPropertyChangedFor(nameof(AuthorLabel))]
     [NotifyPropertyChangedFor(nameof(ShowQualityOptions))]
     [NotifyPropertyChangedFor(nameof(ShowPlayOverlay))]
     private WorkInfo? _work;
@@ -113,6 +118,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public bool HasWork => Work is not null;
 
+    public string AuthorLabel => Work is { IsAudio: true } ? "歌手" : "作者";
+
+    public bool CanEdit => !IsBusy;
+
     public bool HasCover => CoverImage is not null;
 
     public bool ShowQualityOptions => Work is { IsVideo: true } && Work.Qualities.Count > 0;
@@ -121,7 +130,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private bool CanParse() => !IsBusy && !string.IsNullOrWhiteSpace(ShareText);
 
-    private bool CanDownload() => !IsBusy && Work is not null;
+    private bool CanDownload() => !IsBusy && Work is { CanDownload: true };
 
     private bool CanOpenFolder() => !string.IsNullOrWhiteSpace(LastSavedPath) && File.Exists(LastSavedPath);
 
@@ -176,11 +185,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 SelectedQuality = work.Qualities[0].Id;
             }
 
-            SetStatus(work.Type == WorkType.Gallery
-                ? $"解析成功：图集共 {work.ImageUrls.Count} 张。"
-                : work.Qualities.Count > 0
-                    ? $"解析成功，可选 {string.Join(" / ", work.Qualities.Select(item => item.Label))}。"
-                    : "解析成功，选择清晰度后可下载，或把鼠标移到封面上点击播放。");
+            SetStatus(work switch
+            {
+                { Audio: { } audio } => audio.StatusText,
+                { Type: WorkType.Gallery } => $"解析成功：图集共 {work.ImageUrls.Count} 张。",
+                { Qualities.Count: > 0 } => $"解析成功，可选 {string.Join(" / ", work.Qualities.Select(item => item.Label))}。",
+                _ => "解析成功，选择清晰度后可下载，或把鼠标移到封面上点击播放。"
+            });
             await LoadCoverAsync(work.CoverUrl, work.MediaReferer, ct).ConfigureAwait(true);
         }).ConfigureAwait(true);
     }
@@ -188,7 +199,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(CanDownload))]
     private async Task DownloadAsync()
     {
-        if (Work is null)
+        if (Work is not { CanDownload: true } work)
         {
             return;
         }
@@ -203,15 +214,30 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             ProgressIsIndeterminate = true;
             var progress = new Progress<DownloadProgress>(OnDownloadProgress);
-            var result = await _downloader.DownloadAsync(Work, SaveDirectory, SelectedQuality, progress, ct).ConfigureAwait(true);
+            var result = await _downloader.DownloadAsync(work, SaveDirectory, SelectedQuality, progress, ct).ConfigureAwait(true);
             LastSavedPath = result.PrimaryPath;
             ProgressIsIndeterminate = false;
             ProgressValue = 100;
             var count = result.Files.Count;
-            SetStatus(count == 1
-                ? $"下载完成：{result.PrimaryPath}"
-                : $"下载完成：共 {count} 个文件，保存在 {result.Directory}");
+            var status = (work.IsAudio, result.WasSkipped, count) switch
+            {
+                (true, true, _) => $"歌曲已下载：{result.PrimaryPath}",
+                (true, false, _) => $"歌曲下载完成：{result.PrimaryPath}",
+                (false, _, 1) => $"下载完成：{result.PrimaryPath}",
+                _ => $"下载完成：共 {count} 个文件，保存在 {result.Directory}"
+            };
+            SetStatus(status);
         }).ConfigureAwait(true);
+    }
+
+    [RelayCommand(CanExecute = nameof(IsBusy))]
+    private void Cancel() => _cts?.Cancel();
+
+    public Task CancelAndWaitAsync()
+    {
+        var completion = _busyCompletion?.Task ?? Task.CompletedTask;
+        Cancel();
+        return completion;
     }
 
     private bool CanPlayPause()
@@ -357,6 +383,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _cts?.Dispose();
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _busyCompletion = completion;
 
         IsBusy = true;
         ProgressValue = 0;
@@ -373,6 +401,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
         catch (MediaException ex)
         {
+            if (Work is { IsAudio: true })
+            {
+                ProgressValue = 0;
+            }
             SetStatus(ex.Message, isError: true);
         }
         catch (HttpRequestException)
@@ -387,11 +419,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             IsBusy = false;
             ProgressIsIndeterminate = false;
+            _busyCompletion = null;
+            completion.SetResult();
         }
     }
 
     private void OnDownloadProgress(DownloadProgress progress)
     {
+        if (!IsBusy || _cts?.IsCancellationRequested == true)
+        {
+            return;
+        }
+
         if (!string.IsNullOrEmpty(progress.Message) && progress.BytesReceived == 0)
         {
             SetStatus(progress.Message);
@@ -435,7 +474,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             image.Freeze();
             CoverImage = image;
         }
-        catch
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             CoverImage = null;
         }
