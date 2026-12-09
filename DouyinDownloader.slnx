@@ -2,4 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/DouyinDownloader/DouyinDownloader.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DouyinDownloader.Tests/DouyinDownloader.Tests.csproj" />
+  </Folder>
 </Solution>

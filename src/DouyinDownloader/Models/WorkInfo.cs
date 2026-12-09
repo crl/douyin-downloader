@@ -3,7 +3,8 @@ namespace DouyinDownloader.Models;
 public enum WorkType
 {
     Video,
-    Gallery
+    Gallery,
+    Audio
 }
 
 public sealed class WorkInfo
@@ -28,13 +29,24 @@ public sealed class WorkInfo
 
     public string? MediaReferer { get; init; }
 
-    public string TypeLabel => Type == WorkType.Gallery ? "图集" : "视频";
+    public AudioTrackInfo? Audio { get; init; }
+
+    public string TypeLabel => Type switch
+    {
+        WorkType.Audio => "音乐",
+        WorkType.Gallery => "图集",
+        _ => "视频"
+    };
 
     public string DisplayTitle => string.IsNullOrWhiteSpace(Title) ? "(无标题)" : Title;
 
     public string DisplayAuthor => string.IsNullOrWhiteSpace(Author) ? "未知作者" : Author;
 
     public bool IsVideo => Type == WorkType.Video;
+
+    public bool IsAudio => Type == WorkType.Audio;
+
+    public bool CanDownload => !IsAudio || Audio?.CanDownload == true;
 
     public WorkInfo WithQualities(IReadOnlyList<VideoQuality> qualities)
         => new()
@@ -48,7 +60,8 @@ public sealed class WorkInfo
             FallbackPlayUrl = FallbackPlayUrl,
             ImageUrls = ImageUrls,
             Qualities = qualities,
-            MediaReferer = MediaReferer
+            MediaReferer = MediaReferer,
+            Audio = Audio
         };
 
     public IReadOnlyList<string> GetVideoUrls(string ratio)

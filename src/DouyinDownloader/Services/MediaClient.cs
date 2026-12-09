@@ -12,15 +12,17 @@ public sealed class MediaClient : IDisposable
     private readonly HttpClient _http;
 
     public MediaClient(CookieContainer cookies)
-    {
-        var handler = new HttpClientHandler
+        : this(new HttpClientHandler
         {
             AllowAutoRedirect = true,
             AutomaticDecompression = DecompressionMethods.All,
             CookieContainer = cookies,
             UseCookies = true,
             MaxConnectionsPerServer = 8
-        };
+        }) { }
+
+    internal MediaClient(HttpMessageHandler handler)
+    {
         _http = new HttpClient(handler, disposeHandler: true)
         {
             Timeout = TimeSpan.FromMinutes(10)

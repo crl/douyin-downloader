@@ -1,380 +1,246 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DouyinDownloader.Models;
-using DouyinDownloader.Services;
 
 namespace DouyinDownloader.Services.Parsing;
 
 public sealed class XiaohongshuShareParser : IShareParser, IDisposable
 {
-    private const string MediaReferer = "https://www.xiaohongshu.com/";
+    private const string Site = "https://www.xiaohongshu.com/";
+    private const string Unavailable = "小红书未返回这篇笔记的公开内容。请确认笔记仍然可见，并重新复制完整的分享链接。";
 
-    private const string UserAgent =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    private static readonly Regex WebLinks = new(
+        @"https?://[A-Za-z0-9_.~:/?#@!$&*+,;=%-]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex NotePath = new(
+        @"\A/(?:explore|discovery/item)/([0-9a-fA-F]{24})/?\z", RegexOptions.Compiled);
+    private static readonly Regex StateAssignment = new(
+        @"window\s*\.\s*__(?:INITIAL_STATE|SETUP_SERVER_STATE)__\s*=\s*", RegexOptions.Compiled);
+    private static readonly Regex JavaScriptValues = new(
+        @"""(?:[^""\\]|\\.)*""|\bundefined\b", RegexOptions.Compiled);
 
-    private static readonly Regex UrlRegex = new(
-        @"https?://(?:www\.)?xiaohongshu\.com/(?:explore|discovery/item)/([0-9a-fA-F]+)(?:\?[A-Za-z0-9\-._~%!$&'()*+,;=:@/?]*)?",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex UndefinedRegex = new(
-        @"\bundefined\b",
-        RegexOptions.Compiled);
-
-    private readonly HttpClient _http;
+    private readonly HttpClient _http = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        AutomaticDecompression = DecompressionMethods.All
+    }) { Timeout = TimeSpan.FromSeconds(45) };
 
     public XiaohongshuShareParser()
     {
-        var handler = new HttpClientHandler
-        {
-            AllowAutoRedirect = true,
-            AutomaticDecompression = DecompressionMethods.All
-        };
-        _http = new HttpClient(handler, disposeHandler: true)
-        {
-            Timeout = TimeSpan.FromSeconds(45)
-        };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
-        _http.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/xhtml+xml");
-        _http.DefaultRequestHeaders.AcceptLanguage.ParseAdd("zh-CN,zh;q=0.9,en;q=0.8");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd(MediaClient.UserAgent);
+        _http.DefaultRequestHeaders.Referrer = new Uri(Site);
+        _http.DefaultRequestHeaders.Accept.ParseAdd("text/html");
     }
 
-    public bool CanHandle(string text) => TryExtract(text, out _);
+    public bool CanHandle(string text) => TryExtract(text, out _, out _);
+
+    internal static bool TryExtract(string text, out Uri url, out string noteId)
+    {
+        url = null!;
+        noteId = "";
+        if (string.IsNullOrWhiteSpace(text)) return false;
+
+        // Links pasted from Markdown may escape the colon, hostname dots and ampersands.
+        var plain = WebUtility.HtmlDecode(text.Replace(@"\:", ":").Replace(@"\.", ".").Replace(@"\&", "&"));
+        foreach (Match match in WebLinks.Matches(plain))
+        {
+            if (!Uri.TryCreate(match.Value.TrimEnd('.', ',', ';', '!'), UriKind.Absolute, out var candidate)
+                || !IsSiteUri(candidate))
+            {
+                continue;
+            }
+
+            var path = NotePath.Match(candidate.AbsolutePath);
+            if (!path.Success) continue;
+            url = new UriBuilder(candidate) { Scheme = "https", Port = -1, Fragment = "" }.Uri;
+            noteId = path.Groups[1].Value;
+            return true;
+        }
+        return false;
+    }
 
     public async Task<WorkInfo> ParseAsync(string text, CancellationToken cancellationToken = default)
     {
-        if (!TryExtract(text, out var link))
-        {
-            throw new MediaException("未在文本中找到小红书链接。");
-        }
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        if (!TryExtract(text, out var url, out var noteId))
+            throw new MediaException("未找到有效的小红书笔记链接。");
 
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, link.Url);
-            request.Headers.Referrer = new Uri(MediaReferer);
-            using var response = await _http.SendAsync(request, timeout.Token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            for (var redirects = 0; redirects <= 5; redirects++)
             {
-                throw new MediaException($"解析小红书笔记失败（HTTP {(int)response.StatusCode}）。");
-            }
+                using var response = await _http.GetAsync(url, cancellationToken).ConfigureAwait(false);
+                if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308)
+                {
+                    var location = response.Headers.Location;
+                    if (location is null || !Uri.TryCreate(url, location, out var next) || !IsSiteUri(next))
+                        throw new MediaException(Unavailable);
+                    if (next.AbsolutePath.StartsWith("/login", StringComparison.OrdinalIgnoreCase))
+                        throw new MediaException("小红书要求登录后查看这篇笔记。请确认分享的是可公开访问的笔记。");
+                    var nextId = NotePath.Match(next.AbsolutePath);
+                    if (!nextId.Success || !string.Equals(nextId.Groups[1].Value, noteId, StringComparison.OrdinalIgnoreCase))
+                        throw new MediaException(Unavailable);
+                    url = next;
+                    continue;
+                }
+                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                    or HttpStatusCode.NotFound or HttpStatusCode.Gone)
+                    throw new MediaException(Unavailable);
+                if (!response.IsSuccessStatusCode)
+                    throw new MediaException($"解析小红书笔记失败（HTTP {(int)response.StatusCode}）。");
 
-            var html = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-            var state = ExtractInitialState(html);
-            var note = FindNote(state, link.NoteId)
-                       ?? throw new MediaException("链接可能已失效，请重新复制小红书分享文案。");
-            return BuildWork(note, link.NoteId);
+                var html = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                return ParsePage(html, noteId);
+            }
+            throw new MediaException("小红书笔记重定向次数过多，请重新复制分享链接。");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new MediaException("解析超时，请检查网络后重试。");
+            throw new MediaException("解析小红书笔记超时，请检查网络后重试。");
         }
         catch (HttpRequestException ex)
         {
-            throw new MediaException("网络请求失败，请检查网络后重试。", ex);
-        }
-        catch (JsonException ex)
-        {
-            throw new MediaException("小红书页面数据无法解析，请重新复制分享文案。", ex);
+            throw new MediaException("无法连接小红书，请检查网络后重试。", ex);
         }
     }
 
     public void Dispose() => _http.Dispose();
 
+    private static bool IsSiteUri(Uri uri) =>
+        uri.Scheme is "http" or "https" && uri.Host is "www.xiaohongshu.com" or "xiaohongshu.com"
+        && uri.UserInfo.Length == 0 && uri.IsDefaultPort;
+
+    internal static WorkInfo ParsePage(string html, string noteId)
+    {
+        foreach (Match assignment in StateAssignment.Matches(html))
+        {
+            var start = assignment.Index + assignment.Length;
+            var end = html.IndexOf("</script", start, StringComparison.OrdinalIgnoreCase);
+            if (end < 0) continue;
+            var script = html[start..end];
+            // The state is JSON apart from bare JS undefined values. Preserve quoted text verbatim.
+            if (script.Contains("undefined", StringComparison.Ordinal))
+                script = JavaScriptValues.Replace(script, m => m.Value == "undefined" ? "null" : m.Value);
+
+            try
+            {
+                var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(script));
+                using var state = JsonDocument.ParseValue(ref reader);
+                var root = state.RootElement;
+                var entry = Field(Field(Field(root, "note"), "noteDetailMap"), noteId);
+                var note = Field(entry, "note");
+                if (note.ValueKind == JsonValueKind.Object &&
+                    (StringField(note, "noteId") is null || IsRequestedNote(note, noteId)))
+                    return BuildWork(note, noteId);
+
+                var mobileNote = Field(Field(Field(root, "noteData"), "data"), "noteData");
+                if (IsRequestedNote(mobileNote, noteId)) return BuildWork(mobileNote, noteId);
+                var serverNote = Field(Field(root, "LAUNCHER_SSR_STORE_PAGE_DATA"), "noteData");
+                if (IsRequestedNote(serverNote, noteId)) return BuildWork(serverNote, noteId);
+            }
+            catch (JsonException)
+            {
+                // The mobile page can contain a second, independently usable state assignment.
+            }
+        }
+        throw new MediaException(Unavailable);
+    }
+
+    private static bool IsRequestedNote(JsonElement note, string noteId) =>
+        string.Equals(StringField(note, "noteId"), noteId, StringComparison.OrdinalIgnoreCase);
+
     private static WorkInfo BuildWork(JsonElement note, string noteId)
     {
-        var images = ReadImages(note);
-        var qualities = ReadQualities(note);
-        var title = GetString(note, "title");
-        if (string.IsNullOrWhiteSpace(title))
-        {
-            title = GetString(note, "desc") ?? string.Empty;
-        }
+        var title = StringField(note, "title");
+        var user = Field(note, "user");
+        var images = Items(Field(note, "imageList")).Select(ImageUrl).ToList();
+        var cover = images.FirstOrDefault() ?? ImageUrl(Field(note, "cover"));
+        var isVideo = StringField(note, "type") == "video";
+        var qualities = isVideo ? VideoQualities(Field(note, "video")) : [];
+        if (isVideo && qualities.Count == 0)
+            throw new MediaException("这篇小红书视频笔记没有可下载的 MP4 地址。");
+        if (!isVideo && (images.Count == 0 || images.Any(url => url is null)))
+            throw new MediaException("小红书未提供这篇图文笔记的完整图片地址，请重新复制分享链接。");
 
-        title = title.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        var author = string.Empty;
-        if (note.TryGetProperty("user", out var user) && user.ValueKind == JsonValueKind.Object)
+        return new WorkInfo
         {
-            author = GetString(user, "nickname") ?? string.Empty;
-        }
-
-        var cover = images.Count > 0 ? images[0] : null;
-        if (qualities.Count > 0)
-        {
-            return new WorkInfo
-            {
-                AwemeId = noteId,
-                Title = title,
-                Author = author,
-                Type = WorkType.Video,
-                CoverUrl = cover,
-                Qualities = qualities,
-                MediaReferer = MediaReferer
-            };
-        }
-
-        if (images.Count > 0)
-        {
-            return new WorkInfo
-            {
-                AwemeId = noteId,
-                Title = title,
-                Author = author,
-                Type = WorkType.Gallery,
-                CoverUrl = cover,
-                ImageUrls = images,
-                MediaReferer = MediaReferer
-            };
-        }
-
-        throw new MediaException("这条笔记没有可下载的视频或图片。");
+            AwemeId = noteId,
+            Title = string.IsNullOrWhiteSpace(title) ? StringField(note, "desc") ?? "" : title,
+            Author = StringField(user, "nickName") ?? StringField(user, "nickname") ?? "",
+            Type = isVideo ? WorkType.Video : WorkType.Gallery,
+            CoverUrl = cover,
+            ImageUrls = isVideo ? [] : images.Select(url => url!).ToArray(),
+            Qualities = qualities,
+            MediaReferer = Site
+        };
     }
 
-    private static List<VideoQuality> ReadQualities(JsonElement note)
+    private static string? ImageUrl(JsonElement image)
     {
-        if (!note.TryGetProperty("video", out var video)
-            || video.ValueKind != JsonValueKind.Object
-            || !video.TryGetProperty("media", out var media)
-            || media.ValueKind != JsonValueKind.Object
-            || !media.TryGetProperty("stream", out var stream)
-            || stream.ValueKind != JsonValueKind.Object)
-        {
-            return [];
-        }
+        var variants = Items(Field(image, "infoList"));
+        var preferred = variants.FirstOrDefault(v => StringField(v, "imageScene") is "H5_DTL" or "WB_DFT");
+        return MediaUrl(StringField(image, "urlDefault")) ?? MediaUrl(StringField(preferred, "url"))
+            ?? MediaUrl(StringField(image, "url"))
+            ?? variants.Select(v => MediaUrl(StringField(v, "url"))).FirstOrDefault(url => url is not null)
+            ?? MediaUrl(StringField(image, "urlPre"));
+    }
 
-        var collected = new List<(int Rank, string Label, string Url)>();
-        foreach (var codec in new[] { "h264", "h265", "av1" })
+    private static List<VideoQuality> VideoQualities(JsonElement video)
+    {
+        var streams = Field(Field(video, "media"), "stream");
+        var qualities = new Dictionary<string, VideoQuality>();
+        // Prefer H.264 for playback, retaining equivalent streams and CDN backups for retries.
+        foreach (var codec in new[] { "h264", "h265", "av1", "h266" })
         {
-            if (!stream.TryGetProperty(codec, out var items) || items.ValueKind != JsonValueKind.Array)
+            foreach (var stream in Items(Field(streams, codec)))
             {
-                continue;
-            }
-
-            foreach (var item in items.EnumerateArray())
-            {
-                var url = NormalizeUrl(GetString(item, "masterUrl"));
-                if (string.IsNullOrWhiteSpace(url))
-                {
+                var format = StringField(stream, "format");
+                if (format is not null && !string.Equals(format, "mp4", StringComparison.OrdinalIgnoreCase))
                     continue;
-                }
+                var urls = Items(Field(stream, "backupUrls")).Select(v => v.ValueKind == JsonValueKind.String ? v.GetString() : null)
+                    .Prepend(StringField(stream, "masterUrl")).Select(MediaUrl).OfType<string>()
+                    .Where(url => !new Uri(url).AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
+                    .Distinct(StringComparer.Ordinal).ToArray();
+                if (urls.Length == 0) continue;
 
-                var height = GetInt(item, "height");
-                var bitrate = GetInt(item, "videoBitrate");
-                if (bitrate <= 0)
+                var width = IntField(stream, "width");
+                var height = IntField(stream, "height");
+                var rank = width > 0 && height > 0 ? Math.Min(width, height) : Math.Max(width, height);
+                var id = rank > 0 ? $"{rank}p" : "默认";
+                var quality = new VideoQuality
                 {
-                    bitrate = GetInt(item, "avgBitrate");
-                }
-
-                var qualityType = GetString(item, "qualityType");
-                var label = height > 0
-                    ? $"{height}p"
-                    : string.IsNullOrWhiteSpace(qualityType) ? "原画" : qualityType;
-                var rank = height > 0 ? height : Math.Max(bitrate, 0);
-                collected.Add((rank, label, url));
+                    Id = id, Label = id, Rank = rank, Ratio = id, Width = width, Height = height,
+                    DirectUrls = urls,
+                    SizeBytes = Field(stream, "size") is { ValueKind: JsonValueKind.Number } size
+                                && size.TryGetInt64(out var bytes) && bytes > 0 ? bytes : null
+                };
+                qualities[id] = qualities.TryGetValue(id, out var existing) ? existing.MergeFrom(quality) : quality;
             }
         }
-
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var qualities = new List<VideoQuality>();
-        foreach (var item in collected.OrderByDescending(entry => entry.Rank))
-        {
-            var id = item.Label;
-            var unique = id;
-            var suffix = 2;
-            while (!used.Add(unique))
-            {
-                unique = $"{id}-{suffix++}";
-            }
-
-            qualities.Add(new VideoQuality
-            {
-                Id = unique,
-                Label = item.Label,
-                Rank = item.Rank,
-                Ratio = unique,
-                DirectUrls = [item.Url]
-            });
-        }
-
-        return qualities;
+        return qualities.Values.OrderByDescending(q => q.Rank).ToList();
     }
 
-    private static List<string> ReadImages(JsonElement note)
+    private static string? MediaUrl(string? value)
     {
-        var urls = new List<string>();
-        if (!note.TryGetProperty("imageList", out var images) || images.ValueKind != JsonValueKind.Array)
-        {
-            return urls;
-        }
-
-        foreach (var image in images.EnumerateArray())
-        {
-            string? url = null;
-            foreach (var name in new[] { "urlDefault", "url", "urlPre" })
-            {
-                url = NormalizeUrl(GetString(image, name));
-                if (!string.IsNullOrWhiteSpace(url))
-                {
-                    break;
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(url) && !urls.Contains(url, StringComparer.Ordinal))
-            {
-                urls.Add(url);
-            }
-        }
-
-        return urls;
-    }
-
-    private static JsonElement? FindNote(JsonElement state, string noteId)
-    {
-        if (!state.TryGetProperty("note", out var noteRoot)
-            || noteRoot.ValueKind != JsonValueKind.Object
-            || !noteRoot.TryGetProperty("noteDetailMap", out var map)
-            || map.ValueKind != JsonValueKind.Object)
-        {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (value.StartsWith("//", StringComparison.Ordinal)) value = "https:" + value;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
+            || !uri.IsDefaultPort || uri.UserInfo.Length != 0
+            || !(uri.Host.EndsWith(".xhscdn.com", StringComparison.OrdinalIgnoreCase)
+                 || uri.Host.EndsWith(".xiaohongshu.com", StringComparison.OrdinalIgnoreCase)))
             return null;
-        }
-
-        if (map.TryGetProperty(noteId, out var matched))
-        {
-            var note = UnwrapNote(matched);
-            if (note is not null)
-            {
-                return note;
-            }
-        }
-
-        foreach (var item in map.EnumerateObject())
-        {
-            var note = UnwrapNote(item.Value);
-            if (note is null)
-            {
-                continue;
-            }
-
-            var id = GetString(note.Value, "noteId") ?? GetString(note.Value, "id");
-            if (string.Equals(id, noteId, StringComparison.OrdinalIgnoreCase))
-            {
-                return note;
-            }
-        }
-
-        return null;
+        return uri.Scheme == "http" ? new UriBuilder(uri) { Scheme = "https", Port = -1 }.Uri.AbsoluteUri : uri.AbsoluteUri;
     }
 
-    private static JsonElement? UnwrapNote(JsonElement detail)
-    {
-        if (detail.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
+    private static JsonElement Field(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var field) ? field : default;
 
-        if (detail.TryGetProperty("note", out var note) && note.ValueKind == JsonValueKind.Object)
-        {
-            return note;
-        }
+    private static string? StringField(JsonElement element, string name) =>
+        Field(element, name) is { ValueKind: JsonValueKind.String } field ? field.GetString() : null;
 
-        if (detail.TryGetProperty("noteId", out _) || detail.TryGetProperty("imageList", out _))
-        {
-            return detail;
-        }
+    private static int IntField(JsonElement element, string name) =>
+        Field(element, name) is { ValueKind: JsonValueKind.Number } field && field.TryGetInt32(out var value) ? value : 0;
 
-        return null;
-    }
-
-    private static JsonElement ExtractInitialState(string html)
-    {
-        const string marker = "window.__INITIAL_STATE__";
-        var markerIndex = html.IndexOf(marker, StringComparison.Ordinal);
-        if (markerIndex < 0)
-        {
-            throw new MediaException("链接可能已失效，请重新复制小红书分享文案。");
-        }
-
-        var equalIndex = html.IndexOf('=', markerIndex + marker.Length);
-        if (equalIndex < 0)
-        {
-            throw new MediaException("链接可能已失效，请重新复制小红书分享文案。");
-        }
-
-        var jsonStart = equalIndex + 1;
-        var scriptEnd = html.IndexOf("</script>", jsonStart, StringComparison.OrdinalIgnoreCase);
-        if (scriptEnd < 0)
-        {
-            throw new MediaException("小红书页面数据无法解析，请重新复制分享文案。");
-        }
-
-        var raw = html[jsonStart..scriptEnd].Trim().TrimEnd(';').Trim();
-        raw = WebUtility.HtmlDecode(raw);
-        raw = UndefinedRegex.Replace(raw, "null");
-        using var document = JsonDocument.Parse(raw);
-        return document.RootElement.Clone();
-    }
-
-    private static bool TryExtract(string text, out XhsLink link)
-    {
-        link = default;
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return false;
-        }
-
-        var match = UrlRegex.Match(text);
-        if (!match.Success)
-        {
-            return false;
-        }
-
-        link = new XhsLink(match.Value, match.Groups[1].Value);
-        return true;
-    }
-
-    private static string? GetString(JsonElement element, string name)
-    {
-        if (element.ValueKind != JsonValueKind.Object
-            || !element.TryGetProperty(name, out var value)
-            || value.ValueKind != JsonValueKind.String)
-        {
-            return null;
-        }
-
-        var text = value.GetString();
-        return string.IsNullOrWhiteSpace(text) ? null : text;
-    }
-
-    private static int GetInt(JsonElement element, string name)
-    {
-        if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(name, out var value))
-        {
-            return 0;
-        }
-
-        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number))
-        {
-            return number;
-        }
-
-        return value.ValueKind == JsonValueKind.String
-               && int.TryParse(value.GetString(), out var parsed)
-            ? parsed
-            : 0;
-    }
-
-    private static string? NormalizeUrl(string? url)
-    {
-        if (string.IsNullOrWhiteSpace(url))
-        {
-            return null;
-        }
-
-        return url.StartsWith("//", StringComparison.Ordinal) ? "https:" + url : url;
-    }
-
-    private readonly record struct XhsLink(string Url, string NoteId);
+    private static IEnumerable<JsonElement> Items(JsonElement element) =>
+        element.ValueKind == JsonValueKind.Array ? element.EnumerateArray() : [];
 }

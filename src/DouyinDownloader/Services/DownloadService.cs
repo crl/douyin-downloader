@@ -1,6 +1,8 @@
 using System.IO;
 using System.Net.Http;
+using DouyinDownloader.Helpers;
 using DouyinDownloader.Models;
+using DouyinDownloader.Services.Audio;
 
 namespace DouyinDownloader.Services;
 
@@ -26,6 +28,8 @@ public sealed class DownloadResult
 {
     public required IReadOnlyList<string> Files { get; init; }
 
+    public bool WasSkipped { get; init; }
+
     public string PrimaryPath => Files[0];
 
     public string Directory => Path.GetDirectoryName(PrimaryPath) ?? string.Empty;
@@ -48,6 +52,11 @@ public sealed class DownloadService
         CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(directory);
+
+        if (work.Type == WorkType.Audio)
+        {
+            return await DownloadAudioAsync(work, directory, progress, cancellationToken).ConfigureAwait(false);
+        }
 
         if (work.Type == WorkType.Gallery)
         {
@@ -84,11 +93,73 @@ public sealed class DownloadService
             catch (Exception ex)
             {
                 lastError = ex;
-                TryDelete(filePath);
             }
         }
 
         throw lastError ?? new MediaException("下载失败：没有可用的视频地址。");
+    }
+
+    private async Task<DownloadResult> DownloadAudioAsync(WorkInfo work, string directory,
+        IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
+    {
+        var audio = work.Audio;
+        if (!work.CanDownload || audio?.SourceUrl is not { } url || audio.FullDuration is not { } duration)
+        {
+            throw new MediaException(audio?.StatusText ?? "分享页未提供可下载的完整音频。");
+        }
+
+        string AudioPath(string extension) => Path.Combine(directory,
+            FileNameHelper.BuildAudioFileName(work.Author, work.Title, work.AwemeId, extension));
+
+        foreach (var extension in AudioFileValidator.Extensions)
+        {
+            var path = AudioPath(extension);
+            if (!File.Exists(path)) continue;
+            progress?.Report(new DownloadProgress(0, null, "正在校验已保存的音轨…"));
+            try
+            {
+                if (await AudioFileValidator.CheckAsync(path, duration, cancellationToken).ConfigureAwait(false) == extension)
+                    return new DownloadResult { Files = [path], WasSkipped = true };
+            }
+            catch (InvalidDataException) { /* Replace a damaged copy only after a successful download. */ }
+        }
+
+        using var request = _media.CreateRequest(url, work.MediaReferer);
+        using var response = await _media.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        CheckMediaResponse(response);
+        var total = response.Content.Headers.ContentLength;
+        var range = response.Content.Headers.ContentRange;
+        if (response.StatusCode == System.Net.HttpStatusCode.PartialContent || range is not null)
+        {
+            if (range?.Unit != "bytes" || range.From != 0 || range.Length is not > 0 ||
+                range.To != range.Length - 1 || (total.HasValue && total != range.Length))
+                throw new MediaException("下载地址只返回了部分音频，请重新解析。");
+            total = range.Length;
+        }
+        var tempPath = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".part");
+        try
+        {
+            await SaveResponseAsync(response, tempPath, total, false, progress, cancellationToken, minimumBytes: 1)
+                .ConfigureAwait(false);
+            if (total is { } expectedBytes && new FileInfo(tempPath).Length != expectedBytes)
+                throw new MediaException("音频传输不完整，请重新下载。");
+
+            progress?.Report(new DownloadProgress(0, null, "正在校验完整音轨…"));
+            var extension = await AudioFileValidator.CheckAsync(tempPath, duration, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = AudioPath(extension);
+            File.Move(tempPath, path, overwrite: true);
+            return new DownloadResult { Files = [path] };
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new MediaException(ex.Message, ex);
+        }
+        finally
+        {
+            TryDelete(tempPath);
+        }
     }
 
     private async Task<DownloadResult> DownloadImagesAsync(
@@ -107,22 +178,44 @@ public sealed class DownloadService
             var ext = Helpers.FileNameHelper.GuessImageExtension(url);
             var fileName = Helpers.FileNameHelper.BuildImageFileName(work.Author, work.Title, work.AwemeId, i + 1, total, ext);
             var filePath = Path.Combine(directory, fileName);
-            if (File.Exists(filePath) && new FileInfo(filePath).Length > 1024)
+            var cached = ExistingImagePath(filePath);
+            if (cached is not null)
             {
-                files.Add(filePath);
+                files.Add(cached);
                 continue;
             }
 
             progress?.Report(new DownloadProgress(0, null, $"正在下载图集 {i + 1}/{total}…"));
-            await DownloadFileAsync(url, filePath, work.MediaReferer, progress, cancellationToken, requireVideo: false)
+            var saved = await DownloadFileAsync(url, filePath, work.MediaReferer, progress, cancellationToken, requireVideo: false)
                 .ConfigureAwait(false);
-            files.Add(filePath);
+            files.Add(saved);
         }
 
         return new DownloadResult { Files = files };
     }
 
-    private async Task DownloadFileAsync(
+    // Image CDNs can serve the same format from both extensionless URLs and image templates.
+    private static readonly Dictionary<string, string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["image/jpeg"] = ".jpg",
+        ["image/png"] = ".png",
+        ["image/webp"] = ".webp",
+        ["image/gif"] = ".gif",
+        ["image/avif"] = ".avif"
+    };
+
+    private static string? ExistingImagePath(string path)
+    {
+        if (File.Exists(path) && new FileInfo(path).Length > 1024) return path;
+        foreach (var ext in ImageExtensions.Values)
+        {
+            var candidate = Path.ChangeExtension(path, ext);
+            if (File.Exists(candidate) && new FileInfo(candidate).Length > 1024) return candidate;
+        }
+        return null;
+    }
+
+    private async Task<string> DownloadFileAsync(
         string url,
         string filePath,
         string? referer,
@@ -135,22 +228,46 @@ public sealed class DownloadService
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
 
-        if (!response.IsSuccessStatusCode)
+        var mediaType = CheckMediaResponse(response);
+        var total = response.Content.Headers.ContentLength;
+        if (!requireVideo && ImageExtensions.TryGetValue(mediaType, out var extension) &&
+            !(extension == ".jpg" && Path.GetExtension(filePath).Equals(".jpeg", StringComparison.OrdinalIgnoreCase)))
         {
-            throw new MediaException($"下载失败（HTTP {(int)response.StatusCode}）。");
+            filePath = Path.ChangeExtension(filePath, extension);
         }
 
+        // Publish the final name only after a complete transfer. A cancelled download can be retried.
+        var tempPath = filePath + "." + Guid.NewGuid().ToString("N") + ".part";
+        try
+        {
+            await SaveResponseAsync(response, tempPath, total, requireVideo, progress, cancellationToken)
+                .ConfigureAwait(false);
+            File.Move(tempPath, filePath, overwrite: true);
+            return filePath;
+        }
+        finally
+        {
+            TryDelete(tempPath);
+        }
+    }
+
+    private static string CheckMediaResponse(HttpResponseMessage response)
+    {
+        if (!response.IsSuccessStatusCode)
+            throw new MediaException($"下载失败（HTTP {(int)response.StatusCode}）。");
         var mediaType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
         if (mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) ||
             mediaType.Contains("html", StringComparison.OrdinalIgnoreCase) ||
             mediaType.Contains("text", StringComparison.OrdinalIgnoreCase))
-        {
             throw new MediaException("下载地址返回了网页而不是媒体文件，可能已失效。");
-        }
+        return mediaType;
+    }
 
-        var total = response.Content.Headers.ContentLength;
+    private static async Task SaveResponseAsync(HttpResponseMessage response, string tempPath, long? total,
+        bool requireVideo, IProgress<DownloadProgress>? progress, CancellationToken cancellationToken, int minimumBytes = 1024)
+    {
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        await using var destination = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+        await using var destination = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
 
         var buffer = new byte[81920];
         long received = 0;
@@ -174,7 +291,7 @@ public sealed class DownloadService
             progress?.Report(new DownloadProgress(received, total));
         }
 
-        if (received < 1024)
+        if (received < minimumBytes)
         {
             throw new MediaException("下载文件过小，可能不是有效媒体。");
         }

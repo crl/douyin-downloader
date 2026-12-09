@@ -38,7 +38,10 @@ public static class FileNameHelper
     }
 
     public static string BuildVideoFileName(string author, string title, string awemeId, string quality = "1080p")
-        => $"{Sanitize($"{author}_{title}_{awemeId}_{quality}")}.mp4";
+        => $"{BuildMediaStem(author, title, $"{awemeId}_{quality}")}.mp4";
+
+    public static string BuildAudioFileName(string author, string title, string trackId, string extension)
+        => $"{BuildMediaStem(author, title, trackId)}.{extension.TrimStart('.')}";
 
     public static string BuildImageFileName(string author, string title, string awemeId, int index, int total, string extension)
     {
@@ -49,7 +52,22 @@ public static class FileNameHelper
         }
 
         var width = Math.Max(2, total.ToString().Length);
-        return $"{Sanitize($"{author}_{title}_{awemeId}")}_{index.ToString().PadLeft(width, '0')}{ext}";
+        return $"{BuildMediaStem(author, title, awemeId)}_{index.ToString().PadLeft(width, '0')}{ext}";
+    }
+
+    private static string BuildMediaStem(string author, string title, string suffix)
+    {
+        var fullName = Sanitize($"{author}_{title}_{suffix}", int.MaxValue);
+        if (fullName.Length <= 80) return fullName;
+        return BuildStemWithSuffix(author, title, Sanitize(suffix, 64));
+    }
+
+    private static string BuildStemWithSuffix(string author, string title, string suffix)
+    {
+        // Keep the work ID and quality when a long title must be truncated.
+        var prefix = Sanitize($"{author}_{title}", 79 - suffix.Length);
+        if (char.IsHighSurrogate(prefix[^1])) prefix = prefix[..^1];
+        return $"{prefix}_{suffix}";
     }
 
     public static string GuessImageExtension(string url)

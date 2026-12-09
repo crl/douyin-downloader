@@ -16,6 +16,7 @@ public partial class MainWindow : Window
     private const int ScMaximize = 0xF030;
     private MainViewModel? _viewModel;
     private bool _mediaEnded;
+    private bool _waitingToClose;
 
     public MainWindow()
     {
@@ -25,6 +26,7 @@ public partial class MainWindow : Window
         DataContext = viewModel;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
         SourceInitialized += OnSourceInitialized;
+        Closing += OnClosing;
         Closed += OnClosed;
     }
 
@@ -55,6 +57,17 @@ public partial class MainWindow : Window
 
     [DllImport("user32.dll")]
     private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    private async void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (_viewModel is not { IsBusy: true } viewModel) return;
+        e.Cancel = true;
+        if (_waitingToClose) return;
+
+        _waitingToClose = true;
+        await viewModel.CancelAndWaitAsync();
+        await Dispatcher.InvokeAsync(Close);
+    }
 
     private void OnClosed(object? sender, EventArgs e)
     {
