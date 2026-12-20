@@ -10,6 +10,7 @@ namespace DouyinDownloader.Services.Parsing;
 public sealed class XShareParser : IShareParser, IDisposable
 {
     private const string SyndicationUrl = "https://cdn.syndication.twimg.com/tweet-result";
+    private const string FxTwitterApi = "https://api.fxtwitter.com";
 
     private const string UserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -54,20 +55,30 @@ public sealed class XShareParser : IShareParser, IDisposable
         {
             var requestUrl = $"{SyndicationUrl}?id={link.Id}&token={token}&lang=en";
             using var response = await _http.GetAsync(requestUrl, timeout.Token).ConfigureAwait(false);
-            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            if (response.IsSuccessStatusCode)
             {
-                throw new MediaException("这条帖子不存在、已删除，或需要登录才能查看。");
+                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                using var document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token)
+                    .ConfigureAwait(false);
+                return BuildWork(document.RootElement, link);
             }
 
-            if (!response.IsSuccessStatusCode)
+            var fxUrl = $"{FxTwitterApi}/i/status/{link.Id}";
+            using var fxResponse = await _http.GetAsync(fxUrl, timeout.Token).ConfigureAwait(false);
+            if (!fxResponse.IsSuccessStatusCode)
             {
-                throw new MediaException($"解析 X 视频失败（HTTP {(int)response.StatusCode}）。");
+                throw new MediaException($"X 解析接口均不可用（HTTP {(int)response.StatusCode} / {(int)fxResponse.StatusCode}）。");
             }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token)
+            await using var fxStream = await fxResponse.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            using var fxDocument = await JsonDocument.ParseAsync(fxStream, cancellationToken: timeout.Token)
                 .ConfigureAwait(false);
-            return BuildWork(document.RootElement, link);
+            if (!fxDocument.RootElement.TryGetProperty("tweet", out var fxTweet))
+            {
+                throw new MediaException("备用 X 接口未返回帖子信息。");
+            }
+
+            return BuildFxWork(fxTweet, link);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -84,6 +95,54 @@ public sealed class XShareParser : IShareParser, IDisposable
     }
 
     public void Dispose() => _http.Dispose();
+
+    private static WorkInfo BuildFxWork(JsonElement tweet, XStatusLink link)
+    {
+        if (!tweet.TryGetProperty("media", out var media)
+            || !media.TryGetProperty("videos", out var videos)
+            || videos.ValueKind != JsonValueKind.Array
+            || videos.GetArrayLength() == 0)
+            throw new MediaException("这条帖子没有可下载的视频。");
+        if (link.VideoIndex > videos.GetArrayLength())
+            throw new MediaException($"这条帖子没有第 {link.VideoIndex} 个视频。");
+
+        var video = videos[link.VideoIndex - 1];
+        var qualities = ReadFxQualities(video);
+        if (qualities.Count == 0) throw new MediaException("未找到可下载的 MP4 视频。");
+        var author = tweet.TryGetProperty("author", out var authorElement) ? GetString(authorElement, "name") : null;
+        return new WorkInfo
+        {
+            AwemeId = link.Id,
+            Title = GetString(tweet, "text") ?? string.Empty,
+            Author = author ?? string.Empty,
+            Type = WorkType.Video,
+            CoverUrl = GetString(video, "thumbnail_url"),
+            Qualities = qualities,
+            MediaReferer = "https://x.com/"
+        };
+    }
+
+    private static List<VideoQuality> ReadFxQualities(JsonElement video)
+    {
+        var result = new List<VideoQuality>();
+        if (!video.TryGetProperty("formats", out var formats) || formats.ValueKind != JsonValueKind.Array) return result;
+        foreach (var item in formats.EnumerateArray())
+        {
+            if (!string.Equals(GetString(item, "container"), "mp4", StringComparison.OrdinalIgnoreCase)) continue;
+            var url = GetString(item, "url");
+            if (string.IsNullOrWhiteSpace(url)) continue;
+            var bitrate = item.TryGetProperty("bitrate", out var b) && b.TryGetInt32(out var parsed) ? parsed : 0;
+            result.Add(new VideoQuality
+            {
+                Id = bitrate > 0 ? $"{bitrate / 1000}kbps" : $"mp4-{result.Count + 1}",
+                Label = bitrate > 0 ? $"{bitrate / 1000} kbps" : "MP4",
+                Rank = bitrate,
+                Ratio = "default",
+                DirectUrls = [url]
+            });
+        }
+        return result.OrderByDescending(x => x.Rank).ToList();
+    }
 
     internal static string? SyndicationToken(string id)
     {
