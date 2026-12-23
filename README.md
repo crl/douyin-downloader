@@ -2,7 +2,8 @@
 
 Windows 桌面工具，可从抖音、小红书和 X 的公开分享链接保存视频。支持保存抖音图集原图、小红书图文笔记中的图片，以及汽水音乐分享页公开提供的完整歌曲。
 
-当前版本：**v1.0.2**  
+当前版本：**v1.0.3**
+
 系统要求：Windows 10/11 x64。Release 包已自带运行时，不必单独安装 .NET。
 
 ## 功能
@@ -98,7 +99,7 @@ douyin/
         └── FileNameHelper.cs      # 文件名清理
 ```
 
-解析流程：从文案取出链接 → 交给第一个认领该链接的解析器 → 读取作品信息 → 下载媒体。抖音和汽水音乐读取公开分享页，小红书读取公开笔记页的媒体信息，X 走公开 embed 接口。
+解析流程：从文案取出链接 → 交给第一个认领该链接的解析器 → 读取作品信息 → 下载媒体。抖音和汽水音乐读取公开分享页，小红书读取公开笔记页的媒体信息。X 优先使用公开 embed 接口，收到 HTTP 403 等错误响应时，会将帖子 ID 发给第三方服务 FxEmbed 尝试获取视频信息。
 
 ## 本地构建
 
@@ -123,8 +124,8 @@ dotnet publish src/DouyinDownloader/DouyinDownloader.csproj `
 推送符合 `v*.*.*` 的标签后，GitHub Actions 会编译、打包 zip，并创建 Release：
 
 ```powershell
-git tag v1.0.2
-git push origin v1.0.2
+git tag v1.0.3
+git push origin v1.0.3
 ```
 
 也可在仓库的 Actions 里手动运行 **Release** 工作流。
