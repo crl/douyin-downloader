@@ -4,7 +4,15 @@ public enum WorkType
 {
     Video,
     Gallery,
-    Audio
+    Audio,
+    Animation
+}
+
+public enum AnimationFormat
+{
+    Gif,
+    Cover,
+    Mp4
 }
 
 public sealed class WorkInfo
@@ -34,6 +42,8 @@ public sealed class WorkInfo
     public string TypeLabel => Type switch
     {
         WorkType.Audio => "音乐",
+        WorkType.Animation => "动图",
+        WorkType.Gallery when ImageUrls.Count == 1 => "图片",
         WorkType.Gallery => "图集",
         _ => "视频"
     };
@@ -42,7 +52,9 @@ public sealed class WorkInfo
 
     public string DisplayAuthor => string.IsNullOrWhiteSpace(Author) ? "未知作者" : Author;
 
-    public bool IsVideo => Type == WorkType.Video;
+    public bool IsVideo => Type is WorkType.Video or WorkType.Animation;
+
+    public bool IsAnimation => Type == WorkType.Animation;
 
     public bool IsAudio => Type == WorkType.Audio;
 

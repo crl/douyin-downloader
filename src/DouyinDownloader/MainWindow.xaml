@@ -4,6 +4,7 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:vm="clr-namespace:DouyinDownloader.ViewModels"
+        xmlns:models="clr-namespace:DouyinDownloader.Models"
         mc:Ignorable="d"
         Title="抖音无水印下载"
         Icon="Assets/app.ico"
@@ -20,6 +21,100 @@
         WindowStartupLocation="CenterScreen"
         ResizeMode="CanResize"
         d:DataContext="{d:DesignInstance Type=vm:MainViewModel}">
+    <Window.Resources>
+        <SolidColorBrush x:Key="FormatAccent" Color="#25F4EE"/>
+        <Style x:Key="MediaOption" TargetType="RadioButton" BasedOn="{StaticResource {x:Type RadioButton}}">
+            <Setter Property="Margin" Value="0,0,0,6"/>
+            <Setter Property="MinHeight" Value="40"/>
+            <Setter Property="Foreground" Value="#E5E7EB"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Row" CornerRadius="9" Padding="11,7"
+                                Background="#D924262C" BorderBrush="#20FFFFFF" BorderThickness="1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="18"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="16"/>
+                                </Grid.ColumnDefinitions>
+                                <Path x:Name="Icon" Width="16" Height="16" Stretch="Uniform"
+                                      Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                      Stroke="#B5BCC7" StrokeThickness="1.5" StrokeLineJoin="Round"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <ContentPresenter Grid.Column="1" VerticalAlignment="Center" Margin="10,0"/>
+                                <Grid Grid.Column="2" Width="16" Height="16">
+                                    <Ellipse x:Name="Mark" Stroke="#858B94" StrokeThickness="1.2"/>
+                                    <Path x:Name="Tick" Data="M4,8 L7,11 L12,5.5" Visibility="Hidden"
+                                          Stroke="#102227" StrokeThickness="1.8" StrokeLineJoin="Round"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="#393C43"/>
+                                <Setter TargetName="Row" Property="BorderBrush" Value="#55FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="#103436"/>
+                                <Setter TargetName="Row" Property="BorderBrush" Value="#8225F4EE"/>
+                                <Setter TargetName="Icon" Property="Stroke" Value="{StaticResource FormatAccent}"/>
+                                <Setter TargetName="Mark" Property="Stroke" Value="{StaticResource FormatAccent}"/>
+                                <Setter TargetName="Mark" Property="Fill" Value="{StaticResource FormatAccent}"/>
+                                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+                                <Setter Property="Foreground" Value="{StaticResource FormatAccent}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Row" Property="BorderBrush" Value="#F4F4F4"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.48"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="FormatOption" TargetType="RadioButton" BasedOn="{StaticResource MediaOption}">
+            <Setter Property="GroupName" Value="AnimationFormat"/>
+            <Setter Property="Command" Value="{Binding SelectAnimationFormatCommand}"/>
+            <Setter Property="IsChecked">
+                <Setter.Value>
+                    <MultiBinding Converter="{StaticResource StringPairEquals}" Mode="OneWay">
+                        <Binding Path="SelectedAnimationFormat"/>
+                        <Binding Path="CommandParameter" RelativeSource="{RelativeSource Self}"/>
+                    </MultiBinding>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <DataTemplate x:Key="QualityOption" DataType="{x:Type models:VideoQuality}">
+            <RadioButton Style="{StaticResource MediaOption}" GroupName="Quality"
+                         Tag="M3,1 H17 Q19,1 19,3 V12 Q19,14 17,14 H3 Q1,14 1,12 V3 Q1,1 3,1 Z M10,14 V18 M6,18 H14"
+                         ToolTip="{Binding DisplayLabel}" AutomationProperties.Name="{Binding DisplayLabel}"
+                         Command="{Binding DataContext.SelectQualityCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                         CommandParameter="{Binding Id}">
+                <RadioButton.IsChecked>
+                    <MultiBinding Converter="{StaticResource StringPairEquals}" Mode="OneWay">
+                        <Binding Path="DataContext.SelectedQuality" RelativeSource="{RelativeSource AncestorType=ItemsControl}"/>
+                        <Binding Path="Id"/>
+                    </MultiBinding>
+                </RadioButton.IsChecked>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1" Text="{Binding DetailLabel}" Margin="6,0,0,0"
+                               VerticalAlignment="Center" TextAlignment="Right" TextTrimming="CharacterEllipsis"
+                               FontSize="11.5" FontWeight="Normal" Foreground="#BDC5CF"/>
+                </Grid>
+            </RadioButton>
+        </DataTemplate>
+    </Window.Resources>
     <Grid Margin="20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -225,76 +320,77 @@
                                             <BlurEffect Radius="40" KernelType="Gaussian"/>
                                         </Border.Effect>
                                     </Border>
-                                    <Border CornerRadius="16,12,12,16" Background="#70FFFFFF" IsHitTestVisible="False"/>
                                     <Border CornerRadius="16,12,12,16" IsHitTestVisible="False">
                                         <Border.Background>
                                             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                                <GradientStop Color="#88FFFFFF" Offset="0"/>
-                                                <GradientStop Color="#00FFFFFF" Offset="0.35"/>
+                                                <GradientStop Color="#C014161C" Offset="0"/>
+                                                <GradientStop Color="#E0101116" Offset="0.65"/>
                                             </LinearGradientBrush>
                                         </Border.Background>
                                     </Border>
-                                    <StackPanel Margin="12,12,10,10" VerticalAlignment="Top">
-                                        <Border Background="#55FFFFFF" CornerRadius="4" Padding="10,4" HorizontalAlignment="Left" Margin="0,0,0,14">
-                                            <TextBlock Text="{Binding Work.TypeLabel}" FontSize="13" Foreground="#25F4EE"/>
-                                        </Border>
-                                        <TextBlock Text="{Binding Work.DisplayTitle}"
-                                                   FontSize="18"
-                                                   FontWeight="SemiBold"
-                                                   Foreground="#F5F5F5"
-                                                   TextWrapping="Wrap"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   MaxHeight="52"
-                                                   ToolTip="{Binding Work.DisplayTitle}"
-                                                   ToolTipService.ShowDuration="20000"/>
-                                        <TextBlock Margin="0,16,0,0"
-                                                   Foreground="#C8C8C8"
-                                                   FontSize="14"
-                                                   TextWrapping="NoWrap"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   ToolTip="{Binding Work.DisplayAuthor}">
-                                            <Run Text="{Binding AuthorLabel, Mode=OneWay}"/><Run Text="  "/>
-                                            <Run Text="{Binding Work.DisplayAuthor, Mode=OneWay}" Foreground="#F5F5F5"/>
-                                        </TextBlock>
-                                        <TextBlock Margin="0,8,0,0"
-                                                   Foreground="#C8C8C8"
-                                                   FontSize="14"
-                                                   TextWrapping="NoWrap"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   ToolTip="{Binding Work.AwemeId}">
-                                            <Run Text="作品  "/>
-                                            <Run Text="{Binding Work.AwemeId, Mode=OneWay}" Foreground="#F5F5F5"/>
-                                        </TextBlock>
-                                        <StackPanel Margin="0,8,0,0" Visibility="{Binding Work.IsAudio, Converter={StaticResource BoolToVis}}">
-                                            <TextBlock Foreground="#C8C8C8" FontSize="14">
-                                                <Run Text="全曲时长  "/>
-                                                <Run Text="{Binding Work.Audio.DurationLabel, Mode=OneWay}" Foreground="#F5F5F5"/>
+                                    <ScrollViewer Margin="12,12,10,10" VerticalScrollBarVisibility="Auto"
+                                                  HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                                        <StackPanel>
+                                            <Border Background="#CC103436" CornerRadius="6" Padding="10,4" HorizontalAlignment="Left" Margin="0,0,0,14">
+                                                <TextBlock Text="{Binding Work.TypeLabel}" FontSize="13" Foreground="{StaticResource FormatAccent}"/>
+                                            </Border>
+                                            <TextBlock Text="{Binding Work.DisplayTitle}"
+                                                       FontSize="18"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="#F5F5F5"
+                                                       TextWrapping="Wrap"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       MaxHeight="52"
+                                                       ToolTip="{Binding Work.DisplayTitle}"
+                                                       ToolTipService.ShowDuration="20000"/>
+                                            <TextBlock Margin="0,16,0,0"
+                                                       Foreground="#C8C8C8"
+                                                       FontSize="14"
+                                                       TextWrapping="NoWrap"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding Work.DisplayAuthor}">
+                                                <Run Text="{Binding AuthorLabel, Mode=OneWay}"/><Run Text="  "/>
+                                                <Run Text="{Binding Work.DisplayAuthor, Mode=OneWay}" Foreground="#F5F5F5"/>
                                             </TextBlock>
-                                            <TextBlock Margin="0,8,0,0" Foreground="#F5F5F5" FontSize="14" TextWrapping="Wrap"
-                                                       Text="{Binding Work.Audio.StatusText}"/>
+                                            <TextBlock Margin="0,8,0,0"
+                                                       Foreground="#C8C8C8"
+                                                       FontSize="14"
+                                                       TextWrapping="NoWrap"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding Work.AwemeId}">
+                                                <Run Text="作品  "/>
+                                                <Run Text="{Binding Work.AwemeId, Mode=OneWay}" Foreground="#F5F5F5"/>
+                                            </TextBlock>
+                                            <StackPanel Margin="0,8,0,0" Visibility="{Binding Work.IsAudio, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Foreground="#C8C8C8" FontSize="14">
+                                                    <Run Text="全曲时长  "/>
+                                                    <Run Text="{Binding Work.Audio.DurationLabel, Mode=OneWay}" Foreground="#F5F5F5"/>
+                                                </TextBlock>
+                                                <TextBlock Margin="0,8,0,0" Foreground="#F5F5F5" FontSize="14" TextWrapping="Wrap"
+                                                           Text="{Binding Work.Audio.StatusText}"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,20,0,0" IsEnabled="{Binding CanEdit}"
+                                                        Visibility="{Binding Work.IsAnimation, Converter={StaticResource BoolToVis}}"
+                                                        KeyboardNavigation.DirectionalNavigation="Cycle">
+                                                <TextBlock Text="保存格式" Foreground="#D6D9E0" FontSize="13" Margin="0,0,0,9"/>
+                                                <RadioButton Style="{StaticResource FormatOption}" Content="GIF 动图"
+                                                             Tag="M2,9 V7 A4,4 0 0 1 6,3 H16 L13,0 M16,3 L13,6 M16,9 V11 A4,4 0 0 1 12,15 H2 L5,12 M2,15 L5,18"
+                                                             CommandParameter="{x:Static models:AnimationFormat.Gif}" IsEnabled="{Binding CanSaveGif}"/>
+                                                <RadioButton Style="{StaticResource FormatOption}" Content="静态封面"
+                                                             Tag="M3,1 H15 Q17,1 17,3 V15 Q17,17 15,17 H3 Q1,17 1,15 V3 Q1,1 3,1 Z M1,13 L6,8 L10,12 L13,9 L17,13 M13,5 A1,1 0 1 1 11,5 A1,1 0 1 1 13,5"
+                                                             CommandParameter="{x:Static models:AnimationFormat.Cover}" IsEnabled="{Binding HasCover}"/>
+                                                <RadioButton Style="{StaticResource FormatOption}" Content="原始 MP4"
+                                                             Tag="M3,2 H15 Q17,2 17,4 V14 Q17,16 15,16 H3 Q1,16 1,14 V4 Q1,2 3,2 Z M7,6 L12,9 L7,12 Z"
+                                                             CommandParameter="{x:Static models:AnimationFormat.Mp4}"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,20,0,0" IsEnabled="{Binding CanEdit}"
+                                                        Visibility="{Binding ShowQualityOptions, Converter={StaticResource BoolToVis}}"
+                                                        KeyboardNavigation.DirectionalNavigation="Cycle">
+                                                <TextBlock Text="清晰度" Foreground="#D6D9E0" FontSize="13" Margin="0,0,0,9"/>
+                                                <ItemsControl ItemsSource="{Binding Work.Qualities}" ItemTemplate="{StaticResource QualityOption}"/>
+                                            </StackPanel>
                                         </StackPanel>
-                                        <StackPanel Margin="0,18,0,0" Visibility="{Binding ShowQualityOptions, Converter={StaticResource BoolToVis}}">
-                                            <TextBlock Text="清晰度" Foreground="#C8C8C8" FontSize="13" Margin="0,0,0,8"/>
-                                            <ItemsControl ItemsSource="{Binding Work.Qualities}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <RadioButton GroupName="Quality"
-                                                                     Content="{Binding DisplayLabel}"
-                                                                     Foreground="#F5F5F5"
-                                                                     Command="{Binding DataContext.SelectQualityCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                     CommandParameter="{Binding Id}">
-                                                            <RadioButton.IsChecked>
-                                                                <MultiBinding Converter="{StaticResource StringPairEquals}" Mode="OneWay">
-                                                                    <Binding Path="DataContext.SelectedQuality" RelativeSource="{RelativeSource AncestorType=Window}"/>
-                                                                    <Binding Path="Id"/>
-                                                                </MultiBinding>
-                                                            </RadioButton.IsChecked>
-                                                        </RadioButton>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </StackPanel>
-                                    </StackPanel>
+                                    </ScrollViewer>
                                 </Grid>
                             </Border>
                             <ToggleButton Style="{StaticResource InfoToggle}"

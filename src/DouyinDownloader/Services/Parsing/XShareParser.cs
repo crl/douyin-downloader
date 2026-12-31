@@ -21,7 +21,11 @@ public sealed class XShareParser : IShareParser, IDisposable
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex StatusRegex = new(
-        @"/status/(\d+)(?:/video/(\d+))?",
+        @"/status/([0-9]+)(?:/(video|photo)/([0-9]+))?",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex DimensionsRegex = new(
+        @"/([1-9][0-9]{0,4})x([1-9][0-9]{0,4})/",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly HttpClient _http;
@@ -42,11 +46,11 @@ public sealed class XShareParser : IShareParser, IDisposable
     {
         if (!TryExtract(text, out var link))
         {
-            throw new MediaException("未在文本中找到 X 视频链接。");
+            throw new MediaException("未在文本中找到 X 帖子链接。");
         }
 
         var token = SyndicationToken(link.Id)
-                    ?? throw new MediaException("无法计算 X 视频的访问参数。");
+                    ?? throw new MediaException("无法计算 X 帖子的访问参数。");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
@@ -73,12 +77,14 @@ public sealed class XShareParser : IShareParser, IDisposable
             await using var fxStream = await fxResponse.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
             using var fxDocument = await JsonDocument.ParseAsync(fxStream, cancellationToken: timeout.Token)
                 .ConfigureAwait(false);
-            if (!fxDocument.RootElement.TryGetProperty("tweet", out var fxTweet))
+            if (fxDocument.RootElement.ValueKind != JsonValueKind.Object
+                || !fxDocument.RootElement.TryGetProperty("tweet", out var fxTweet)
+                || fxTweet.ValueKind != JsonValueKind.Object)
             {
                 throw new MediaException("备用 X 接口未返回帖子信息。");
             }
 
-            return BuildFxWork(fxTweet, link);
+            return BuildWork(fxTweet, link);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -95,54 +101,6 @@ public sealed class XShareParser : IShareParser, IDisposable
     }
 
     public void Dispose() => _http.Dispose();
-
-    private static WorkInfo BuildFxWork(JsonElement tweet, XStatusLink link)
-    {
-        if (!tweet.TryGetProperty("media", out var media)
-            || !media.TryGetProperty("videos", out var videos)
-            || videos.ValueKind != JsonValueKind.Array
-            || videos.GetArrayLength() == 0)
-            throw new MediaException("这条帖子没有可下载的视频。");
-        if (link.VideoIndex > videos.GetArrayLength())
-            throw new MediaException($"这条帖子没有第 {link.VideoIndex} 个视频。");
-
-        var video = videos[link.VideoIndex - 1];
-        var qualities = ReadFxQualities(video);
-        if (qualities.Count == 0) throw new MediaException("未找到可下载的 MP4 视频。");
-        var author = tweet.TryGetProperty("author", out var authorElement) ? GetString(authorElement, "name") : null;
-        return new WorkInfo
-        {
-            AwemeId = link.Id,
-            Title = GetString(tweet, "text") ?? string.Empty,
-            Author = author ?? string.Empty,
-            Type = WorkType.Video,
-            CoverUrl = GetString(video, "thumbnail_url"),
-            Qualities = qualities,
-            MediaReferer = "https://x.com/"
-        };
-    }
-
-    private static List<VideoQuality> ReadFxQualities(JsonElement video)
-    {
-        var result = new List<VideoQuality>();
-        if (!video.TryGetProperty("formats", out var formats) || formats.ValueKind != JsonValueKind.Array) return result;
-        foreach (var item in formats.EnumerateArray())
-        {
-            if (!string.Equals(GetString(item, "container"), "mp4", StringComparison.OrdinalIgnoreCase)) continue;
-            var url = GetString(item, "url");
-            if (string.IsNullOrWhiteSpace(url)) continue;
-            var bitrate = item.TryGetProperty("bitrate", out var b) && b.TryGetInt32(out var parsed) ? parsed : 0;
-            result.Add(new VideoQuality
-            {
-                Id = bitrate > 0 ? $"{bitrate / 1000}kbps" : $"mp4-{result.Count + 1}",
-                Label = bitrate > 0 ? $"{bitrate / 1000} kbps" : "MP4",
-                Rank = bitrate,
-                Ratio = "default",
-                DirectUrls = [url]
-            });
-        }
-        return result.OrderByDescending(x => x.Rank).ToList();
-    }
 
     internal static string? SyndicationToken(string id)
     {
@@ -180,93 +138,168 @@ public sealed class XShareParser : IShareParser, IDisposable
                 : tombstone);
         }
 
-        var videos = new List<JsonElement>();
-        if (tweet.TryGetProperty("mediaDetails", out var media) && media.ValueKind == JsonValueKind.Array)
+        var media = ReadMedia(tweet);
+        var photos = media.Where(IsPhoto).ToList();
+        var videos = media.Where(item => GetString(item, "type") is "video" or "gif" or "animated_gif")
+            .Except(photos).ToList();
+        if (photos.Count == 0 && videos.Count == 0)
         {
-            foreach (var item in media.EnumerateArray())
+            throw new MediaException("这条帖子没有可下载的图片或视频。");
+        }
+
+        if (!tweet.TryGetProperty("user", out var user))
+        {
+            tweet.TryGetProperty("author", out user);
+        }
+
+        var author = GetString(user, "name") ?? GetString(user, "screen_name") ?? string.Empty;
+        var title = (GetString(tweet, "text") ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (link.IsPhoto || videos.Count == 0)
+        {
+            var selectedPhotos = link.Index is { } index
+                ? new[] { SelectMedia(media, photos, index, "张图片") }
+                : photos.ToArray();
+            var urls = selectedPhotos.Select(OriginalPhotoUrl).ToArray();
+            return new WorkInfo
             {
-                var type = GetString(item, "type");
-                if (type is "video" or "animated_gif")
-                {
-                    videos.Add(item);
-                }
-            }
+                AwemeId = link.Index is not null && photos.Count > 1 ? $"{link.Id}_photo_{link.Index}" : link.Id,
+                Title = title,
+                Author = author,
+                Type = WorkType.Gallery,
+                CoverUrl = GetPhotoUrl(selectedPhotos[0]),
+                ImageUrls = urls,
+                MediaReferer = "https://x.com/"
+            };
         }
 
-        if (videos.Count == 0)
-        {
-            throw new MediaException("这条帖子没有可下载的视频。");
-        }
-
-        if (link.VideoIndex > videos.Count)
-        {
-            throw new MediaException($"这条帖子没有第 {link.VideoIndex} 个视频。");
-        }
-
-        var selected = videos[link.VideoIndex - 1];
+        var videoIndex = link.Index ?? 1;
+        var selected = SelectMedia(media, videos, videoIndex, "个视频");
         var qualities = ReadQualities(selected);
         if (qualities.Count == 0)
         {
             throw new MediaException("未找到可下载的 MP4 视频。");
         }
 
-        var author = string.Empty;
-        if (tweet.TryGetProperty("user", out var user) && user.ValueKind == JsonValueKind.Object)
-        {
-            author = GetString(user, "name") ?? GetString(user, "screen_name") ?? string.Empty;
-        }
-
-        var title = (GetString(tweet, "text") ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var animated = GetString(selected, "type") is "gif" or "animated_gif";
         return new WorkInfo
         {
-            AwemeId = videos.Count > 1 ? $"{link.Id}_{link.VideoIndex}" : link.Id,
+            AwemeId = videos.Count > 1 ? $"{link.Id}_{videoIndex}" : link.Id,
             Title = title,
             Author = author,
-            Type = WorkType.Video,
-            CoverUrl = GetString(selected, "media_url_https"),
+            Type = animated ? WorkType.Animation : WorkType.Video,
+            CoverUrl = GetString(selected, "media_url_https") ?? GetString(selected, "thumbnail_url"),
             Qualities = qualities,
             MediaReferer = "https://x.com/"
         };
     }
 
+    private static List<JsonElement> ReadMedia(JsonElement tweet)
+    {
+        // Both providers expose an ordered list. Older responses split photos and videos.
+        var details = ReadArray(tweet, "mediaDetails");
+        if (details.Count > 0) return details;
+        if (!tweet.TryGetProperty("media", out var media) || media.ValueKind != JsonValueKind.Object)
+            return ReadArray(tweet, "photos");
+
+        var all = ReadArray(media, "all");
+        return all.Count > 0 ? all : [.. ReadArray(media, "photos"), .. ReadArray(media, "videos")];
+    }
+
+    private static List<JsonElement> ReadArray(JsonElement parent, string key)
+        => parent.TryGetProperty(key, out var array) && array.ValueKind == JsonValueKind.Array
+            ? array.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object).ToList()
+            : [];
+
+    private static JsonElement SelectMedia(List<JsonElement> all, List<JsonElement> candidates, int index, string unit)
+    {
+        // X can number a mixed post by position in the whole post, or within one media type.
+        if (index <= all.Count && candidates.Contains(all[index - 1])) return all[index - 1];
+        if (index <= candidates.Count) return candidates[index - 1];
+        throw new MediaException($"这条帖子没有第 {index} {unit}。");
+    }
+
+    private static bool IsPhoto(JsonElement item)
+        => GetString(item, "type") == "photo"
+           || (GetString(item, "type") is null or "gif" && GetPhotoUrl(item) is not null);
+
+    private static string? GetPhotoUrl(JsonElement item)
+    {
+        var url = GetString(item, "media_url_https") ?? GetString(item, "url");
+        return Uri.TryCreate(url, UriKind.Absolute, out var uri)
+               && uri.Scheme == "https" && uri.Host == "pbs.twimg.com" ? url : null;
+    }
+
+    private static string OriginalPhotoUrl(JsonElement item)
+    {
+        var url = GetPhotoUrl(item) ?? throw new MediaException("X 未提供可下载的图片地址。");
+        var builder = new UriBuilder(url);
+        if (!builder.Path.StartsWith("/media/", StringComparison.Ordinal)) return url;
+
+        var query = System.Web.HttpUtility.ParseQueryString(builder.Query);
+        var ext = System.IO.Path.GetExtension(builder.Path);
+        if (ext is ".jpg" or ".png" or ".webp" or ".gif" or ".jpeg")
+        {
+            query["format"] = ext[1..];
+            builder.Path = builder.Path[..^ext.Length];
+        }
+        query["name"] = "orig";
+        builder.Query = query.ToString();
+        return builder.Uri.AbsoluteUri;
+    }
+
+    private static int ReadPositiveInt(JsonElement item, string key)
+        => item.TryGetProperty(key, out var value)
+           && int.TryParse(value.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+           && parsed > 0 ? parsed : 0;
+
+    private static (int Width, int Height)? ReadDimensions(JsonElement item, string url)
+    {
+        var width = ReadPositiveInt(item, "width");
+        var height = ReadPositiveInt(item, "height");
+        if (width > 0 && height > 0) return (width, height);
+
+        // X often includes the encoded dimensions only in the MP4 path, e.g. /vid/avc1/1276x720/.
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
+        var match = DimensionsRegex.Match(uri.AbsolutePath);
+        return match.Success
+            ? (int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture),
+               int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture))
+            : null;
+    }
+
     private static List<VideoQuality> ReadQualities(JsonElement media)
     {
-        var variants = new List<(int Bitrate, string Url)>();
-        if (!media.TryGetProperty("video_info", out var info)
-            || !info.TryGetProperty("variants", out var items)
-            || items.ValueKind != JsonValueKind.Array)
+        var variants = new Dictionary<string, (int Bitrate, (int Width, int Height)? Dimensions)>();
+        var info = media.TryGetProperty("video_info", out var videoInfo)
+                   && videoInfo.ValueKind == JsonValueKind.Object ? videoInfo : media;
+        var directUrl = GetString(media, "url");
+        foreach (var item in ReadArray(info, "formats").Concat(ReadArray(info, "variants")))
         {
-            return [];
-        }
-
-        foreach (var item in items.EnumerateArray())
-        {
-            if (!string.Equals(GetString(item, "content_type"), "video/mp4", StringComparison.OrdinalIgnoreCase))
-            {
+            if (GetString(item, "content_type") != "video/mp4" && GetString(item, "container") != "mp4")
                 continue;
-            }
 
             var url = GetString(item, "url");
-            if (string.IsNullOrWhiteSpace(url))
-            {
-                continue;
-            }
+            if (string.IsNullOrWhiteSpace(url)) continue;
+            variants.TryGetValue(url, out var existing);
+            var dimensions = existing.Dimensions ?? ReadDimensions(item, url);
+            // The parent dimensions describe only the direct rendition, not every quality.
+            if (url == directUrl) dimensions ??= ReadDimensions(media, url);
+            variants[url] = (Math.Max(existing.Bitrate, ReadPositiveInt(item, "bitrate")), dimensions);
+        }
 
-            var bitrate = 0;
-            if (item.TryGetProperty("bitrate", out var bitrateElement) && bitrateElement.TryGetInt32(out var parsed))
-            {
-                bitrate = parsed;
-            }
-
-            variants.Add((bitrate, url));
+        if (variants.Count == 0 && Uri.TryCreate(directUrl, UriKind.Absolute, out var direct)
+            && direct.Scheme == "https" && direct.Host == "video.twimg.com"
+            && direct.AbsolutePath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+        {
+            variants[direct.AbsoluteUri] = (ReadPositiveInt(media, "bitrate"), ReadDimensions(media, direct.AbsoluteUri));
         }
 
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var qualities = new List<VideoQuality>();
-        foreach (var variant in variants.OrderByDescending(item => item.Bitrate))
+        foreach (var (url, variant) in variants.OrderByDescending(item => item.Value.Bitrate))
         {
             var kbps = variant.Bitrate / 1000;
-            var id = kbps > 0 ? $"{kbps}kbps" : "gif";
+            var id = kbps > 0 ? $"{kbps}kbps" : "mp4";
             var unique = id;
             var suffix = 2;
             while (!used.Add(unique))
@@ -277,10 +310,13 @@ public sealed class XShareParser : IShareParser, IDisposable
             qualities.Add(new VideoQuality
             {
                 Id = unique,
-                Label = kbps > 0 ? $"{kbps} kbps" : "GIF",
+                Label = variant.Dimensions is { } size ? $"{Math.Min(size.Width, size.Height)}p" : "尺寸未知",
+                Width = variant.Dimensions?.Width,
+                Height = variant.Dimensions?.Height,
+                Bitrate = variant.Bitrate,
                 Rank = variant.Bitrate,
                 Ratio = unique,
-                DirectUrls = [variant.Url]
+                DirectUrls = [url]
             });
         }
 
@@ -307,15 +343,16 @@ public sealed class XShareParser : IShareParser, IDisposable
             return false;
         }
 
-        var index = 1;
-        if (status.Groups[2].Success
-            && int.TryParse(status.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
-            && parsed > 0)
+        int? index = null;
+        if (status.Groups[3].Success)
         {
+            if (!int.TryParse(status.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+                || parsed < 1) return false;
             index = parsed;
         }
 
-        link = new XStatusLink(status.Groups[1].Value, index);
+        link = new XStatusLink(status.Groups[1].Value,
+            status.Groups[2].Value.Equals("photo", StringComparison.OrdinalIgnoreCase), index);
         return true;
     }
 
@@ -414,5 +451,5 @@ public sealed class XShareParser : IShareParser, IDisposable
         return builder.ToString();
     }
 
-    private readonly record struct XStatusLink(string Id, int VideoIndex);
+    private readonly record struct XStatusLink(string Id, bool IsPhoto, int? Index);
 }

@@ -49,7 +49,8 @@ public sealed class DownloadService
         string directory,
         string ratio = "1080p",
         IProgress<DownloadProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        AnimationFormat animationFormat = AnimationFormat.Gif)
     {
         Directory.CreateDirectory(directory);
 
@@ -60,30 +61,44 @@ public sealed class DownloadService
 
         if (work.Type == WorkType.Gallery)
         {
-            return await DownloadImagesAsync(work, directory, progress, cancellationToken).ConfigureAwait(false);
+            return await DownloadImagesAsync(work, work.ImageUrls, directory, progress, cancellationToken).ConfigureAwait(false);
         }
 
+        if (work.IsAnimation && animationFormat == AnimationFormat.Cover)
+        {
+            if (string.IsNullOrWhiteSpace(work.CoverUrl))
+                throw new MediaException("这条动图没有可下载的封面。");
+            return await DownloadImagesAsync(work, [work.CoverUrl], directory, progress, cancellationToken).ConfigureAwait(false);
+        }
+
+        var saveGif = work.IsAnimation && animationFormat == AnimationFormat.Gif;
         var quality = string.IsNullOrWhiteSpace(ratio) ? "1080p" : ratio;
-        var fileName = Helpers.FileNameHelper.BuildVideoFileName(work.Author, work.Title, work.AwemeId, quality);
+        var fileName = saveGif
+            ? FileNameHelper.BuildGifFileName(work.Author, work.Title, work.AwemeId)
+            : FileNameHelper.BuildVideoFileName(work.Author, work.Title, work.AwemeId, quality);
         var filePath = Path.Combine(directory, fileName);
 
         if (File.Exists(filePath) && new FileInfo(filePath).Length > 1024)
         {
-            progress?.Report(new DownloadProgress(0, null, "已存在该清晰度文件，跳过下载。"));
-            return new DownloadResult { Files = [filePath] };
+            progress?.Report(new DownloadProgress(0, null, "文件已存在，跳过下载。"));
+            return new DownloadResult { Files = [filePath], WasSkipped = true };
         }
 
         var urls = work.GetVideoUrls(quality);
+        var qualityLabel = work.IsAnimation ? "动图" : work.Qualities.FirstOrDefault(q => q.Id == quality)?.Label ?? quality;
         Exception? lastError = null;
 
         for (var i = 0; i < urls.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            progress?.Report(new DownloadProgress(0, null, $"正在下载 {quality}（线路 {i + 1}/{urls.Count}）…"));
+            progress?.Report(new DownloadProgress(0, null, $"正在下载 {qualityLabel}（线路 {i + 1}/{urls.Count}）…"));
             try
             {
-                await DownloadFileAsync(urls[i], filePath, work.MediaReferer, progress, cancellationToken, requireVideo: true)
-                    .ConfigureAwait(false);
+                if (saveGif)
+                    await DownloadGifAsync(urls[i], filePath, work.MediaReferer, progress, cancellationToken).ConfigureAwait(false);
+                else
+                    await DownloadFileAsync(urls[i], filePath, work.MediaReferer, progress, cancellationToken, requireVideo: true)
+                        .ConfigureAwait(false);
                 return new DownloadResult { Files = [filePath] };
             }
             catch (OperationCanceledException)
@@ -97,6 +112,30 @@ public sealed class DownloadService
         }
 
         throw lastError ?? new MediaException("下载失败：没有可用的视频地址。");
+    }
+
+    private async Task DownloadGifAsync(string url, string path, string? referer,
+        IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
+    {
+        var ffmpeg = GifConverter.FindExecutable()
+            ?? throw new MediaException("保存 GIF 需要 FFmpeg。请安装后重试，或选择原始 MP4、静态封面。");
+        var id = Guid.NewGuid().ToString("N");
+        var source = Path.Combine(Path.GetTempPath(), $"{id}.mp4");
+        var output = $"{path}.{id}.part";
+        try
+        {
+            await DownloadFileAsync(url, source, referer, progress, cancellationToken, requireVideo: true)
+                .ConfigureAwait(false);
+            progress?.Report(new DownloadProgress(0, null, "正在生成 GIF 动图…"));
+            await GifConverter.ConvertAsync(ffmpeg, source, output, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(output, path, overwrite: true);
+        }
+        finally
+        {
+            TryDelete(source);
+            TryDelete(output);
+        }
     }
 
     private async Task<DownloadResult> DownloadAudioAsync(WorkInfo work, string directory,
@@ -164,17 +203,18 @@ public sealed class DownloadService
 
     private async Task<DownloadResult> DownloadImagesAsync(
         WorkInfo work,
+        IReadOnlyList<string> imageUrls,
         string directory,
         IProgress<DownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
         var files = new List<string>();
-        var total = work.ImageUrls.Count;
+        var total = imageUrls.Count;
 
         for (var i = 0; i < total; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var url = work.ImageUrls[i];
+            var url = imageUrls[i];
             var ext = Helpers.FileNameHelper.GuessImageExtension(url);
             var fileName = Helpers.FileNameHelper.BuildImageFileName(work.Author, work.Title, work.AwemeId, i + 1, total, ext);
             var filePath = Path.Combine(directory, fileName);

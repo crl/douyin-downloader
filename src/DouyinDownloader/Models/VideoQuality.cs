@@ -29,9 +29,23 @@ public sealed class VideoQuality
 
     public int? Height { get; init; }
 
-    public string DisplayLabel => SizeBytes is > 0
-        ? $"{Label}  {FormatSize(SizeBytes.Value)}"
-        : Label;
+    public int? Bitrate { get; init; }
+
+    private string? Dimensions => Width is > 0 && Height is > 0 ? $"{Width} × {Height}" : null;
+
+    private string? SizeLabel => SizeBytes is > 0 ? FormatSize(SizeBytes.Value) : null;
+
+    private string? BitrateLabel => Bitrate is > 0 ? $"{Bitrate.Value / 1000d:0.##} kbps" : null;
+
+    public string? DetailLabel => Dimensions ?? SizeLabel ?? BitrateLabel;
+
+    public string DisplayLabel => string.Join("  ·  ", new[]
+    {
+        Label,
+        Dimensions,
+        BitrateLabel is { } rate ? $"码率 {rate}" : null,
+        SizeLabel
+    }.OfType<string>());
 
     public static readonly IReadOnlyList<QualityProbe> ProbeCandidates =
     [
@@ -173,6 +187,7 @@ public sealed class VideoQuality
                 ? Math.Max(SizeBytes.Value, other.SizeBytes.Value)
                 : SizeBytes ?? other.SizeBytes,
             DirectUrls = urls,
+            Bitrate = Bitrate ?? other.Bitrate,
             Width = Width ?? other.Width,
             Height = Height ?? other.Height
         };

@@ -102,6 +102,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private string _selectedQuality = "1080p";
 
     [ObservableProperty]
+    private AnimationFormat _selectedAnimationFormat = AnimationFormat.Gif;
+
+    [ObservableProperty]
+    private bool _canSaveGif;
+
+    [ObservableProperty]
     private bool _isInfoExpanded = true;
 
     [ObservableProperty]
@@ -124,7 +130,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public bool HasCover => CoverImage is not null;
 
-    public bool ShowQualityOptions => Work is { IsVideo: true } && Work.Qualities.Count > 0;
+    public bool ShowQualityOptions => Work is { Type: WorkType.Video, Qualities.Count: > 0 };
 
     public bool ShowPlayOverlay => Work is { IsVideo: true };
 
@@ -184,12 +190,21 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 SelectedQuality = work.Qualities[0].Id;
             }
+            if (work.IsAnimation)
+            {
+                CanSaveGif = GifConverter.FindExecutable() is not null;
+                SelectedAnimationFormat = CanSaveGif ? AnimationFormat.Gif : AnimationFormat.Mp4;
+            }
 
             SetStatus(work switch
             {
                 { Audio: { } audio } => audio.StatusText,
+                { IsAnimation: true } when !CanSaveGif => "已识别动图。保存 GIF 需要安装 FFmpeg，当前选择原始 MP4。",
+                { IsAnimation: true } => "已识别动图，默认保存为循环 GIF，可在作品信息中更改格式。",
+                { Type: WorkType.Gallery, ImageUrls.Count: 1 } => "解析成功，可下载图片。",
                 { Type: WorkType.Gallery } => $"解析成功：图集共 {work.ImageUrls.Count} 张。",
-                { Qualities.Count: > 0 } => $"解析成功，可选 {string.Join(" / ", work.Qualities.Select(item => item.Label))}。",
+                { Qualities.Count: > 1 } => $"解析成功，共 {work.Qualities.Count} 档清晰度。悬停可查看详情。",
+                { Qualities.Count: 1 } => "解析成功，可预览或下载视频。",
                 _ => "解析成功，选择清晰度后可下载，或把鼠标移到封面上点击播放。"
             });
             await LoadCoverAsync(work.CoverUrl, work.MediaReferer, ct).ConfigureAwait(true);
@@ -214,7 +229,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             ProgressIsIndeterminate = true;
             var progress = new Progress<DownloadProgress>(OnDownloadProgress);
-            var result = await _downloader.DownloadAsync(work, SaveDirectory, SelectedQuality, progress, ct).ConfigureAwait(true);
+            var result = await _downloader.DownloadAsync(work, SaveDirectory, SelectedQuality, progress, ct,
+                SelectedAnimationFormat).ConfigureAwait(true);
             LastSavedPath = result.PrimaryPath;
             ProgressIsIndeterminate = false;
             ProgressValue = 100;
@@ -295,6 +311,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         IsPlaying = false;
     }
+
+    [RelayCommand]
+    private void SelectAnimationFormat(AnimationFormat format) => SelectedAnimationFormat = format;
 
     [RelayCommand]
     private void SelectQuality(string? quality)
@@ -433,6 +452,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         if (!string.IsNullOrEmpty(progress.Message) && progress.BytesReceived == 0)
         {
+            ProgressIsIndeterminate = true;
             SetStatus(progress.Message);
         }
 
@@ -517,7 +537,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             ProgressIsIndeterminate = true;
             var progress = new Progress<DownloadProgress>(OnDownloadProgress);
-            var result = await _downloader.DownloadAsync(Work, SaveDirectory, SelectedQuality, progress, ct).ConfigureAwait(true);
+            var result = await _downloader.DownloadAsync(Work, SaveDirectory, SelectedQuality, progress, ct,
+                AnimationFormat.Mp4).ConfigureAwait(true);
             LastSavedPath = result.PrimaryPath;
             ProgressIsIndeterminate = false;
             ProgressValue = 100;
