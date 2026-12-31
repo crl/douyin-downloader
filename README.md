@@ -2,7 +2,7 @@
 
 Windows 桌面工具，可从抖音、小红书和 X 的公开分享链接保存视频。支持保存抖音图集原图、小红书图文笔记中的图片，以及汽水音乐分享页公开提供的完整歌曲。
 
-当前版本：**v1.0.3**
+当前版本：**v1.0.4**
 
 系统要求：Windows 10/11 x64。Release 包已自带运行时，不必单独安装 .NET。
 
@@ -129,8 +129,8 @@ dotnet publish src/DouyinDownloader/DouyinDownloader.csproj `
 推送符合 `v*.*.*` 的标签后，GitHub Actions 会编译、打包 zip，并创建 Release：
 
 ```powershell
-git tag v1.0.3
-git push origin v1.0.3
+git tag v1.0.4
+git push origin v1.0.4
 ```
 
 也可在仓库的 Actions 里手动运行 **Release** 工作流。
